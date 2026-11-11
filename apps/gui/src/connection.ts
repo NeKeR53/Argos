@@ -153,8 +153,10 @@ export class DaemonConnection {
       opened = true;
       this.attempt = 0;
       this.handlers.onConnection({ status: "connected" });
-      // Le daemon ne rejoue rien : l'arbre se relit à chaque (re)connexion.
+      // Le daemon ne rejoue rien : l'arbre et les escalades se relisent à chaque
+      // (re)connexion, y compris d'un nœud joint après les autres.
       this.send({ command: "tree" });
+      this.send({ command: "escalations" });
     };
     socket.onmessage = (frame) => {
       if (this.stopped || this.socket !== socket) return;

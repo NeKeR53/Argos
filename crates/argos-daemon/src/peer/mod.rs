@@ -105,6 +105,11 @@ pub enum PeerCall {
     Adopt {
         arrival: Box<Arrival>,
     },
+    /// Résout une escalade détenue par le pair : répondue avec `answer`, écartée sans.
+    Escalation {
+        id: String,
+        answer: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,6 +403,23 @@ impl Peers {
         };
         match self.call(peer, request, Duration::from_secs(300)).await? {
             PeerOutput::Sync(response) => Ok(response),
+            other => Err(format!("nœud {peer} : réponse inattendue ({other:?})")),
+        }
+    }
+
+    /// Résout une escalade détenue par `peer` ; rend l'Agent qui l'attendait.
+    pub async fn escalation(
+        &self,
+        peer: &str,
+        id: &str,
+        answer: Option<&str>,
+    ) -> Result<AgentId, String> {
+        let request = PeerCall::Escalation {
+            id: id.into(),
+            answer: answer.map(Into::into),
+        };
+        match self.call(peer, request, Duration::from_secs(60)).await? {
+            PeerOutput::Text(agent) => Ok(AgentId::new(agent)),
             other => Err(format!("nœud {peer} : réponse inattendue ({other:?})")),
         }
     }

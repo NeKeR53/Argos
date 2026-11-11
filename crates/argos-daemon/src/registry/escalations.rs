@@ -123,6 +123,23 @@ impl Registry {
         Ok(all)
     }
 
+    /// Les escalades ouvertes de ces agents, plus anciennes d'abord.
+    pub fn escalations_of(&self, agents: &[AgentId]) -> Result<Vec<Escalation>> {
+        let mut statement = self.db.prepare(&format!(
+            "SELECT {COLUMNS} FROM escalations WHERE agent = ?1 AND state = 'open'
+             ORDER BY created_at, rowid"
+        ))?;
+        let mut all = Vec::new();
+        for agent in agents {
+            all.extend(
+                statement
+                    .query_map([agent.as_str()], escalation_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            );
+        }
+        Ok(all)
+    }
+
     /// Résout une escalade ouverte : répondue (avec sa réponse) ou écartée.
     pub fn resolve_escalation(
         &self,

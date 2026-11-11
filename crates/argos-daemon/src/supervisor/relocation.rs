@@ -189,6 +189,13 @@ impl Supervisor {
         for agent in &arrival.rows.agents {
             self.publish_status(&agent.id);
         }
+        let ids: Vec<AgentId> = arrival
+            .rows
+            .agents
+            .iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        self.announce_escalations_of(&ids);
         self.memory_log(
             &main.id,
             format!(

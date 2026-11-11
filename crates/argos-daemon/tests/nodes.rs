@@ -6,7 +6,7 @@
 mod common;
 
 use argos_core::protocol::{DaemonEvent, Origin};
-use argos_core::{AgentRecord, Charter, EngineKind, Level};
+use argos_core::{AgentRecord, Charter, EngineKind, EscalationState, Level};
 use argos_daemon::node::transport::NodeConfig;
 use argos_daemon::peer::Peers;
 use argos_daemon::policy::ModelPolicy;
@@ -485,6 +485,85 @@ async fn an_agent_moves_with_everything_it_owns() {
 }
 
 /// L'Assistant part sur le Pi avec son canal Telegram : on lui parle là-bas, Mac éteint.
+/// Une escalade suit son Agent qui change de nœud. Le nouveau détenteur l'annonce, et
+/// l'ancien, que la console croit encore détenteur, relaie l'écart au lieu d'échouer :
+/// elle est close pour de bon, là où elle vit.
+#[tokio::test]
+async fn an_escalation_follows_its_agent_and_is_settled_from_the_old_node() {
+    let (mac, mut pi) = mac_and_pi().await;
+    let assistant = mac.assistant();
+    mac.tool(
+        &assistant,
+        "create_agent",
+        json!({"name": "courrier", "scope": "les mails"}),
+    )
+    .await
+    .unwrap();
+    let courrier = mac.record("courrier");
+    let asked = mac
+        .supervisor
+        .open_escalation(&courrier.id, "Réautoriser la boîte ?", &[])
+        .unwrap();
+    let other = mac
+        .supervisor
+        .open_escalation(&courrier.id, "Quel dossier ?", &[])
+        .unwrap();
+    mac.tool(
+        &assistant,
+        "move_agent",
+        json!({"agent": "courrier", "node": "pi"}),
+    )
+    .await
+    .unwrap();
+
+    // Le Pi la détient et le dit aux consoles qui le joignent.
+    until(&mut pi.events, |event| {
+        matches!(event, DaemonEvent::EscalationUpdated { escalation } if escalation.id == asked.id)
+    })
+    .await;
+    assert!(mac.supervisor.registry().escalation(&asked.id).is_err());
+
+    // Écartée depuis le Mac : relayée au Pi, et persistée là-bas.
+    let agent = mac
+        .supervisor
+        .resolve_escalation_anywhere(&asked.id, None)
+        .await
+        .unwrap();
+    assert_eq!(agent, courrier.id);
+    let dismissed = pi.supervisor.registry().escalation(&asked.id).unwrap();
+    assert_eq!(dismissed.state, EscalationState::Dismissed);
+    let answered = mac
+        .supervisor
+        .resolve_escalation_anywhere(&other.id, Some("Archives"))
+        .await
+        .unwrap();
+    assert_eq!(answered, courrier.id);
+    let answered = pi.supervisor.registry().escalation(&other.id).unwrap();
+    assert_eq!(answered.answer.as_deref(), Some("Archives"));
+    assert!(
+        pi.supervisor
+            .registry()
+            .escalations()
+            .unwrap()
+            .iter()
+            .all(|escalation| escalation.state != EscalationState::Open)
+    );
+    // Une seconde fois, ou une escalade inconnue partout : une erreur, pas un succès muet.
+    assert!(
+        mac.supervisor
+            .resolve_escalation_anywhere(&asked.id, None)
+            .await
+            .unwrap_err()
+            .contains("déjà")
+    );
+    assert!(
+        mac.supervisor
+            .resolve_escalation_anywhere("e-inconnue", None)
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn the_assistant_moves_with_its_channels() {
     let (mac, pi) = mac_and_pi().await;

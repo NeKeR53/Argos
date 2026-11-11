@@ -1,7 +1,8 @@
 //! Escalades vers l'utilisateur (D12, D35) : ouvertes par un Agent, résolues depuis la
 //! console ou par l'Assistant. La réponse part directement à l'Agent qui attend.
 
-use super::{Result, Supervisor};
+use super::{Result, Supervisor, SupervisorError};
+use crate::registry::RegistryError;
 use argos_core::protocol::{DaemonEvent, Origin};
 use argos_core::{AgentId, Escalation, EscalationState};
 
@@ -62,6 +63,49 @@ impl Supervisor {
         )
         .await?;
         Ok(escalation)
+    }
+
+    /// Répond à une escalade (`answer`) ou l'écarte, où qu'elle vive (D48) : ici, sinon
+    /// chez le pair relié qui la détient. Une escalade suit son Agent quand il change de
+    /// nœud : la console peut encore la croire chez l'ancien. Rend l'Agent qui attendait.
+    pub async fn resolve_escalation_anywhere(
+        &self,
+        id: &str,
+        answer: Option<&str>,
+    ) -> std::result::Result<AgentId, String> {
+        let here = match answer {
+            Some(answer) => self.answer_escalation(id, answer).await,
+            None => self.dismiss_escalation(id).await,
+        };
+        match here {
+            Ok(escalation) => return Ok(escalation.agent),
+            Err(SupervisorError::Registry(RegistryError::EscalationNotFound(_))) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        let unknown = RegistryError::EscalationNotFound(id.into()).to_string();
+        for node in self.nodes().status() {
+            if !node.connected {
+                continue;
+            }
+            match self.nodes().escalation(&node.name, id, answer).await {
+                Ok(agent) => return Ok(agent),
+                // Pas chez lui : on essaie le suivant.
+                Err(error) if error == unknown => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(unknown)
+    }
+
+    /// Annonce aux consoles les escalades d'agents arrivés d'un autre nœud : c'est ici
+    /// qu'elles se résolvent désormais.
+    pub(super) fn announce_escalations_of(&self, agents: &[AgentId]) {
+        let Ok(escalations) = self.registry().escalations_of(agents) else {
+            return;
+        };
+        for escalation in escalations {
+            self.publish(DaemonEvent::EscalationUpdated { escalation });
+        }
     }
 
     async fn settle_escalation(

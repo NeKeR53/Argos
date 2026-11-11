@@ -153,7 +153,7 @@ export function ChatPanel(props: Props) {
           <EscalationTray
             escalations={props.escalations}
             connected={connected}
-            send={send}
+            request={props.request}
             nameOf={nameOf}
             showAgent={agent.level === "assistant"}
           />

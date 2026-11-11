@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectionHandlers, Endpoint } from "./connection";
 import { MeshConnection, type LinkFactory, type NodeLink } from "./mesh";
-import type { AgentStatus, Command, Reply, ServerMessage } from "./protocol";
+import type { AgentStatus, Command, Escalation, Reply, ServerMessage } from "./protocol";
 
 /** Un faux lien : ouvert à la demande, il note ce qu'on lui envoie. */
 class FakeLink implements NodeLink {
@@ -136,5 +136,41 @@ describe("maillage", () => {
       m.type === "event" && m.event.type === "agent_updated" ? [m.event.agent] : [],
     );
     expect(updates.map((a) => a.node)).toEqual(["pi"]);
+  });
+
+  it("écarte une escalade chez le nœud où son Agent est parti, et ne la fait pas revenir", () => {
+    const { connection, links, received } = mesh();
+    const [local, pi] = [links.get("local")!, links.get("pi")!];
+    local.connect("mac");
+    pi.connect("pi");
+    const open: Escalation = {
+      id: "e-1",
+      agent: "courrier",
+      question: "Réautoriser ?",
+      options: [],
+      state: "open",
+      answer: null,
+      created_at: 1,
+      resolved_at: null,
+    };
+    // Ouverte sur le Mac, puis l'Agent part sur le Pi (l'escalade le suit).
+    local.reply({ kind: "tree", agents: [agent("a0", null, "assistant"), agent("courrier", null)] });
+    local.handlers.onMessage({ type: "event", event: { type: "escalation_updated", escalation: open } });
+    pi.handlers.onMessage({ type: "event", event: { type: "agent_updated", agent: agent("courrier", null) } });
+
+    connection.send({ command: "dismiss_escalation", escalation: "e-1" });
+    expect(pi.sent.map((c) => c.command)).toEqual(["dismiss_escalation"]);
+    expect(local.sent).toEqual([]);
+
+    // Écartée sur le Pi ; une relecture du Mac (qui ne l'a plus) ne la rouvre pas.
+    pi.handlers.onMessage({
+      type: "event",
+      event: { type: "escalation_updated", escalation: { ...open, state: "dismissed", resolved_at: 2 } },
+    });
+    local.reply({ kind: "escalations", escalations: [] });
+    const views = received.flatMap((m) =>
+      m.type === "reply" && m.reply.kind === "escalations" ? [m.reply.escalations] : [],
+    );
+    expect(views[views.length - 1].map((e) => [e.id, e.state])).toEqual([["e-1", "dismissed"]]);
   });
 });

@@ -3,18 +3,18 @@
 // à l'Agent qui attend, sans passer par l'Assistant.
 
 import { useState, type FormEvent } from "react";
-import type { AgentId, Command, Escalation } from "../protocol";
+import type { AgentId, Command, Escalation, Reply } from "../protocol";
 
 interface Props {
   escalations: Escalation[];
   connected: boolean;
-  send: (command: Command) => boolean;
+  request: (command: Command) => Promise<Reply>;
   nameOf: (agent: AgentId) => string;
   /** Vrai dans la conversation de l'Assistant : on dit de quel Agent vient chaque question. */
   showAgent: boolean;
 }
 
-export function EscalationTray({ escalations, connected, send, nameOf, showAgent }: Props) {
+export function EscalationTray({ escalations, connected, request, nameOf, showAgent }: Props) {
   if (escalations.length === 0) return null;
   return (
     <section className="escalation-tray" aria-label="Questions en attente de votre réponse">
@@ -23,7 +23,7 @@ export function EscalationTray({ escalations, connected, send, nameOf, showAgent
           key={escalation.id}
           escalation={escalation}
           connected={connected}
-          send={send}
+          request={request}
           who={showAgent ? nameOf(escalation.agent) : null}
         />
       ))}
@@ -34,21 +34,33 @@ export function EscalationTray({ escalations, connected, send, nameOf, showAgent
 function EscalationCard({
   escalation,
   connected,
-  send,
+  request,
   who,
 }: {
   escalation: Escalation;
   connected: boolean;
-  send: Props["send"];
+  request: Props["request"];
   who: string | null;
 }) {
   const [text, setText] = useState("");
-  // Réponse partie, en attente de l'`escalation_updated` qui retirera la carte.
+  // Réponse partie, en attente de l'`escalation_updated` qui retirera la carte. Un
+  // refus (déjà close, nœud injoignable) rend la carte : l'erreur s'affiche en notice.
   const [sent, setSent] = useState(false);
+  const settle = (command: Command) => {
+    setSent(true);
+    request(command)
+      .then((reply) => {
+        if (reply.kind === "error") return setSent(false);
+        // Résolue peut-être par relais chez un nœud qu'on ne joint pas : sa nouvelle
+        // vue fait foi, l'événement n'arrivera pas forcément.
+        void request({ command: "escalations" }).catch(() => undefined);
+      })
+      .catch(() => setSent(false));
+  };
   const answer = (value: string) => {
     const reply = value.trim();
     if (!reply || !connected) return;
-    if (send({ command: "answer_escalation", escalation: escalation.id, answer: reply })) setSent(true);
+    settle({ command: "answer_escalation", escalation: escalation.id, answer: reply });
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -65,9 +77,7 @@ function EscalationCard({
           className="link escalation-dismiss"
           disabled={disabled}
           title="Écarter sans répondre : l'Agent cessera d'attendre"
-          onClick={() => {
-            if (send({ command: "dismiss_escalation", escalation: escalation.id })) setSent(true);
-          }}
+          onClick={() => settle({ command: "dismiss_escalation", escalation: escalation.id })}
         >
           Écarter
         </button>

@@ -154,20 +154,16 @@ async fn run(supervisor: &Supervisor, command: Command) -> Result<Reply, String>
         Command::Escalations => Reply::Escalations {
             escalations: supervisor.registry().escalations().map_err(said)?,
         },
-        Command::AnswerEscalation { escalation, answer } => {
-            let escalation = supervisor
-                .answer_escalation(&escalation, &answer)
-                .await
-                .map_err(said)?;
-            done(vec![escalation.agent])
-        }
-        Command::DismissEscalation { escalation } => {
-            let escalation = supervisor
-                .dismiss_escalation(&escalation)
-                .await
-                .map_err(said)?;
-            done(vec![escalation.agent])
-        }
+        Command::AnswerEscalation { escalation, answer } => done(vec![
+            supervisor
+                .resolve_escalation_anywhere(&escalation, Some(&answer))
+                .await?,
+        ]),
+        Command::DismissEscalation { escalation } => done(vec![
+            supervisor
+                .resolve_escalation_anywhere(&escalation, None)
+                .await?,
+        ]),
         Command::Send {
             agent,
             text,

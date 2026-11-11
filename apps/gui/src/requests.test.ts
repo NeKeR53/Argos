@@ -44,12 +44,13 @@ describe("requêtes attendues du daemon", () => {
     const { connection, socket } = await connected();
     const first = connection.request(command);
     const second = connection.request(command);
-    socket.reply(3, { kind: "function_result", result: false });
-    socket.reply(2, { kind: "function_result", result: { state: true } });
+    // Ids 1 et 2 : l'arbre et les escalades relus à l'ouverture.
+    socket.reply(4, { kind: "function_result", result: false });
+    socket.reply(3, { kind: "function_result", result: { state: true } });
     expect(await second).toEqual({ kind: "function_result", result: false });
     expect(await first).toEqual({ kind: "function_result", result: { state: true } });
     const failed = connection.request(command);
-    socket.reply(4, { kind: "error", message: "fonction absente" });
+    socket.reply(5, { kind: "error", message: "fonction absente" });
     await expect(failed).rejects.toThrow("fonction absente");
     connection.stop();
   });
@@ -70,7 +71,7 @@ describe("requêtes attendues du daemon", () => {
     await vi.advanceTimersByTimeAsync(35_000);
     expect(await timedOut).toContain("Délai dépassé");
     expect(onMessage).toHaveBeenCalledWith({
-      type: "reply", id: 2, reply: { kind: "error", message: "Délai dépassé ; résultat de l'action incertain." },
+      type: "reply", id: 3, reply: { kind: "error", message: "Délai dépassé ; résultat de l'action incertain." },
     });
     const stopped = connection.request(command);
     connection.stop();

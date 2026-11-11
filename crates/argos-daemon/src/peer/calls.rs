@@ -52,6 +52,16 @@ pub(super) async fn answer(
                 .map(PeerOutput::Sync)
         }
         PeerCall::Adopt { arrival } => supervisor.adopt(*arrival, peer).await.map(PeerOutput::Text),
+        PeerCall::Escalation { id, answer } => {
+            // Résolue ici sans renvoi, comme un outil.
+            let escalation = match answer {
+                Some(answer) => supervisor.answer_escalation(&id, &answer).await,
+                None => supervisor.dismiss_escalation(&id).await,
+            };
+            escalation
+                .map(|escalation| PeerOutput::Text(escalation.agent.as_str().into()))
+                .map_err(|error| error.to_string())
+        }
     }
 }
 

@@ -74,6 +74,8 @@ export class MeshConnection {
     escalation: new Map<string, string>(),
     mission: new Map<string, string>(),
   };
+  /** L'Agent de chaque escalade : elle se résout chez le nœud qui le détient. */
+  private readonly escalationAgents = new Map<string, AgentId>();
 
   constructor(
     private readonly local: Endpoint | null,
@@ -152,7 +154,11 @@ export class MeshConnection {
     if ("agent" in command && typeof command.agent === "string") return this.owners.agent.get(command.agent);
     if ("surface" in command && typeof command.surface === "string") return this.owners.surface.get(command.surface);
     if ("trigger" in command && typeof command.trigger === "string") return this.owners.trigger.get(command.trigger);
-    if ("escalation" in command && typeof command.escalation === "string") return this.owners.escalation.get(command.escalation);
+    if ("escalation" in command && typeof command.escalation === "string") {
+      // Une escalade suit son Agent quand il change de nœud : son détenteur actuel prime.
+      const agent = this.escalationAgents.get(command.escalation);
+      return (agent && this.owners.agent.get(agent)) ?? this.owners.escalation.get(command.escalation);
+    }
     if ("mission" in command && typeof command.mission === "string") return this.owners.mission.get(command.mission);
     return undefined;
   }
@@ -188,7 +194,7 @@ export class MeshConnection {
         this.owners.surface.set(event.surface.id, name);
         break;
       case "escalation_updated":
-        this.owners.escalation.set(event.escalation.id, name);
+        this.learnEscalations(name, [event.escalation], false);
         break;
     }
     this.handlers.onMessage(message);
@@ -231,8 +237,7 @@ export class MeshConnection {
       case "agent":
         return reply.agent.node === null ? { ...reply, agent: this.stamp(name, reply.agent) } : reply;
       case "escalations":
-        this.escalations.set(name, reply.escalations);
-        for (const escalation of reply.escalations) this.owners.escalation.set(escalation.id, name);
+        this.learnEscalations(name, reply.escalations, true);
         return this.merged(reply);
       case "channels":
         this.channels.set(name, reply.channels);
@@ -252,6 +257,24 @@ export class MeshConnection {
       default:
         return reply;
     }
+  }
+
+  /**
+   * Ce que `name` dit de ces escalades : il les détient. Les copies gardées pour un
+   * autre nœud (celui que l'Agent a quitté) tombent, sans quoi une escalade close ici
+   * reviendrait ouverte à la prochaine vue fusionnée. `all` : la liste complète du nœud.
+   */
+  private learnEscalations(name: string, escalations: Escalation[], all: boolean) {
+    const ids = new Set(escalations.map((escalation) => escalation.id));
+    for (const escalation of escalations) {
+      this.owners.escalation.set(escalation.id, name);
+      this.escalationAgents.set(escalation.id, escalation.agent);
+    }
+    for (const [node, list] of this.escalations) {
+      if (node !== name) this.escalations.set(node, list.filter((escalation) => !ids.has(escalation.id)));
+    }
+    const kept = all ? [] : (this.escalations.get(name) ?? []).filter((escalation) => !ids.has(escalation.id));
+    this.escalations.set(name, [...kept, ...escalations]);
   }
 
   /** La vue de tout le maillage, pour une réponse de ce genre. */
