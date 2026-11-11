@@ -29,6 +29,7 @@ mod escalations;
 mod functions;
 mod preemption;
 mod relocation;
+mod replies;
 use functions::FunctionCall;
 pub use relocation::Moved;
 
@@ -116,6 +117,8 @@ struct Inner {
     /// Workers parkés par une préemption → mission qui les a mis au repos. Perdu au
     /// redémarrage : l'Agent, prévenu, les reprend alors lui-même.
     preempted: Mutex<HashMap<AgentId, String>>,
+    /// Tours d'Agents ouverts par leur parent, à qui renvoyer une réponse sans rapport (D49).
+    replies: Mutex<HashMap<AgentId, replies::Reply>>,
     memory: Memory,
     /// Synchros de workspace (D44).
     syncs: crate::sync::Syncs,
@@ -152,6 +155,7 @@ impl Supervisor {
                 lateral: Mutex::default(),
                 function_calls: Mutex::default(),
                 preempted: Mutex::default(),
+                replies: Mutex::default(),
                 memory: Memory::new(settings.home.join("memory")),
                 syncs: crate::sync::Syncs::new(settings.home.join("sync")),
                 channels: crate::channels::Channels::default(),
@@ -387,6 +391,7 @@ impl Supervisor {
             busy.store(true, Ordering::SeqCst);
         }
         let text = message.text.clone();
+        self.reply_opened(id, &from);
         live.as_ref()
             .expect("session démarrée juste au-dessus")
             .control
@@ -560,6 +565,7 @@ impl Supervisor {
                     self.publish(DaemonEvent::MessageDelta { agent, text })
                 }
                 EngineEvent::AgentMessage { text } => {
+                    self.reply_said(&id, &text);
                     self.publish(DaemonEvent::Message { agent, text })
                 }
                 EngineEvent::ToolActivity { name } => {
@@ -582,6 +588,7 @@ impl Supervisor {
                 EngineEvent::RateLimited { message } => self.start_fall_back(agent, message),
                 EngineEvent::TurnCompleted { outcome, usage } => {
                     busy.store(false, Ordering::SeqCst);
+                    self.reply_completed(&id, &outcome);
                     self.publish(DaemonEvent::TurnCompleted {
                         agent,
                         outcome,

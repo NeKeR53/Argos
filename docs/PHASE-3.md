@@ -26,7 +26,7 @@ Réglages et permission micro : voir [apps/gui/README.md](../apps/gui/README.md)
   1. appui : `press()`, et interruption de l'Assistant s'il est en plein tour ;
   2. relâchement : `release()`, puis la transcription part vers l'Assistant seul (D3), comme un message tapé, marquée « à la voix » dans son fil ;
   3. ses `message_delta` sont lus au fil de l'eau, et `turn_completed` termine la lecture.
-  - Seules les réponses aux demandes faites à la voix sont lues, sauf `speak_typed_replies = true`.
+  - Seules les réponses aux demandes faites à la voix sont lues, sauf `speak_typed_replies = true`. La réponse de l'Assistant au rapport d'un Agent suit la dernière demande de l'utilisateur : lue après une demande vocale, en texte après une demande tapée ou venue d'un canal (corrigé le 2026-11-11 : un rapport rendait la réponse audible même après une demande tapée).
 - **Sans voix** : sans section `[voice]`, ou avec un modèle introuvable, l'app tourne sans voix et dit pourquoi.
 - **Sortie** : « Quitter Argos » et SIGTERM, SIGHUP ou SIGINT arrêtent la voix.
 - **Essai sans micro**, en debug seulement : commande `voice_simulate`, champ « Simuler la voix » de la console, ou `ARGOS_VOICE_SIMULATE="phrase"` au lancement.

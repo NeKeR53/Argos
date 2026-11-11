@@ -919,3 +919,120 @@ async fn a_sync_needs_an_agent_elsewhere_and_an_empty_local_folder() {
         .unwrap_err();
     assert!(error.contains("n'est pas vide"));
 }
+
+/// Filet des rapports (D49) : l'Assistant est sur un nœud, l'Agent sur l'autre. Une
+/// réponse en texte, sans `report_to_assistant`, revient quand même à l'Assistant.
+#[tokio::test]
+async fn an_agent_reply_without_a_report_still_reaches_the_assistant_on_its_node() {
+    let (mut mac, pi) = mac_and_pi().await;
+    let assistant = mac.assistant();
+    let courrier = pi.agent("courrier", &pi.home.path().join("agents/courrier"));
+    poll(|| {
+        mac.supervisor
+            .registry()
+            .agent_named("courrier")
+            .ok()
+            .flatten()
+    })
+    .await;
+
+    mac.tool(
+        &assistant,
+        "send_to_agent",
+        json!({"agent": "courrier", "message": "supprime l'état manuel"}),
+    )
+    .await
+    .unwrap();
+    let forwarded = until(&mut mac.events, |event| {
+        matches!(event, DaemonEvent::Input { agent, from: Origin::Agent { agent: sender }, text }
+            if *agent == assistant.id && *sender == courrier.id && text.contains("reply 1"))
+    })
+    .await;
+    let DaemonEvent::Input { text, .. } = forwarded else {
+        unreachable!()
+    };
+    assert!(
+        text.starts_with("[Réponse de l'Agent « courrier »"),
+        "{text}"
+    );
+}
+
+/// Un tour où l'Agent a rendu compte, ou ouvert par l'utilisateur, ne renvoie rien.
+#[tokio::test]
+async fn a_reported_turn_or_a_user_turn_sends_nothing_more_to_the_assistant() {
+    let (mut mac, mut pi) = mac_and_pi().await;
+    let assistant = mac.assistant();
+    let workdir = pi.home.path().join("agents/courrier");
+    let courrier = pi.agent("courrier", &workdir);
+    poll(|| {
+        mac.supervisor
+            .registry()
+            .agent_named("courrier")
+            .ok()
+            .flatten()
+    })
+    .await;
+
+    // Le rapport part pendant le tour ouvert par l'Assistant.
+    mac.tool(
+        &assistant,
+        "send_to_agent",
+        json!({"agent": "courrier", "message": "PAUSE vérifie gog"}),
+    )
+    .await
+    .unwrap();
+    poll(|| pi.supervisor.inspect(&courrier.id).ok()?.busy.then_some(())).await;
+    pi.tool(
+        &courrier,
+        "report_to_assistant",
+        json!({"summary": "gog vérifié"}),
+    )
+    .await
+    .unwrap();
+    std::fs::write(workdir.join(".go"), "").unwrap();
+    until(
+        &mut pi.events,
+        |event| matches!(event, DaemonEvent::TurnCompleted { agent, .. } if *agent == courrier.id),
+    )
+    .await;
+
+    // Puis l'utilisateur lui parle directement : sa réponse lui est destinée.
+    pi.supervisor
+        .deliver(&courrier.id, Origin::User, "et la boîte pro ?")
+        .await
+        .unwrap();
+    until(
+        &mut pi.events,
+        |event| matches!(event, DaemonEvent::TurnCompleted { agent, .. } if *agent == courrier.id),
+    )
+    .await;
+
+    // Un dernier message témoin : rien d'autre n'est arrivé à l'Assistant entre-temps.
+    pi.tool(
+        &courrier,
+        "report_to_assistant",
+        json!({"summary": "témoin"}),
+    )
+    .await
+    .unwrap();
+    let received = std::cell::RefCell::new(vec![]);
+    until(&mut mac.events, |event| {
+        if let DaemonEvent::Input { agent, text, .. } = event
+            && *agent == assistant.id
+        {
+            received.borrow_mut().push(text.clone());
+        }
+        matches!(event, DaemonEvent::Input { agent, text, .. }
+            if *agent == assistant.id && text.contains("témoin"))
+    })
+    .await;
+    let received = received.into_inner();
+    assert!(
+        received.iter().all(|text| !text.contains("[Réponse de")),
+        "{received:?}"
+    );
+    assert!(
+        received.iter().any(|text| text.contains("gog vérifié")),
+        "{received:?}"
+    );
+}

@@ -30,7 +30,7 @@ describe("lecture des réponses", () => {
       { type: "speak", text: "Alexandre." },
       { type: "finish" },
     ]);
-    expect(plan).toEqual(IDLE_PLAN);
+    expect(plan).toEqual({ ...IDLE_PLAN, voiced: true });
   });
 
   it("vide la lecture précédente avant la réponse à une nouvelle demande vocale", () => {
@@ -52,10 +52,21 @@ describe("lecture des réponses", () => {
     expect(actions).toEqual([{ type: "stop" }, { type: "speak", text: "Salut !" }, { type: "finish" }]);
   });
 
-  it("lit la réponse de l’assistant quand un agent lui transmet un résultat", () => {
+  it("lit la réponse de l’assistant au rapport d'un agent qui suit une demande vocale", () => {
     const report: DaemonEvent = { type: "input", agent: "a0", from: { kind: "agent", agent: "a1" }, text: "[Rapport de Maison]\nIl fait 20 degrés." };
-    const { actions } = play(IDLE_PLAN, [report, delta("Il fait "), delta("20 degrés."), message("Il fait 20 degrés."), done]);
+    const asked = play(voiceSent(IDLE_PLAN, "quelle température ?"), [input("quelle température ?"), message("Je demande."), done]).plan;
+    const { actions } = play(asked, [report, delta("Il fait "), delta("20 degrés."), message("Il fait 20 degrés."), done]);
     expect(actions).toEqual([{ type: "speak", text: "Il fait " }, { type: "speak", text: "20 degrés." }, { type: "finish" }]);
+  });
+
+  it("ne lit pas la réponse au rapport d'un agent qui suit une demande tapée", () => {
+    const report: DaemonEvent = { type: "input", agent: "a0", from: { kind: "agent", agent: "a1" }, text: "[Rapport de Maison]\nIl fait 20 degrés." };
+    // Même après une demande vocale plus ancienne : c'est la dernière qui compte.
+    const earlier = play(voiceSent(IDLE_PLAN, "bonjour"), [input("bonjour"), message("Bonjour."), done]).plan;
+    const typed = play(earlier, [input("quelle température ?"), message("Je demande."), done]);
+    expect(typed.actions).toEqual([]);
+    expect(play(typed.plan, [report, message("Il fait 20 degrés."), done]).actions).toEqual([]);
+    expect(play(IDLE_PLAN, [report, message("Il fait 20 degrés."), done]).actions).toEqual([]);
   });
 
   it("ne lit rien d'une demande venue d'un canal, ni les rapports qui suivent", () => {
@@ -67,8 +78,11 @@ describe("lecture des réponses", () => {
   it("relit les rapports dès que l'utilisateur revient au Mac", () => {
     const report: DaemonEvent = { type: "input", agent: "a0", from: { kind: "agent", agent: "a1" }, text: "[Rapport de Maison]\nFait." };
     const away = play(IDLE_PLAN, [input("[Canal telegram]\nAllume"), done]).plan;
-    const { actions } = play(away, [input("tapé à la console"), done, report, message("C'est allumé."), done]);
-    expect(actions).toEqual([{ type: "speak", text: "C'est allumé." }, { type: "finish" }]);
+    // À la voix, ou au clavier avec speak_typed_replies.
+    const spoken = play(voiceSent(away, "allume"), [input("allume"), done, report, message("C'est allumé."), done]);
+    expect(spoken.actions).toEqual([{ type: "stop" }, { type: "finish" }, { type: "speak", text: "C'est allumé." }, { type: "finish" }]);
+    const typed = play(away, [input("tapé à la console"), done, report, message("C'est allumé."), done], true);
+    expect(typed.actions).toEqual([{ type: "stop" }, { type: "finish" }, { type: "speak", text: "C'est allumé." }, { type: "finish" }]);
   });
 
   it("ne lit pas le tour d'une autre demande arrivée avant celle faite à la voix", () => {

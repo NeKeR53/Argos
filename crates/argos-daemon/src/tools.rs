@@ -1805,7 +1805,12 @@ async fn send_as(
     let from = Origin::Agent {
         agent: caller.id.clone(),
     };
-    supervisor.deliver(to, from, text).await
+    supervisor.deliver(to, from, text).await?;
+    // Un rapport ou une escalade remis au parent : rien à renvoyer en fin de tour (D49).
+    if caller.parent.as_ref() == Some(to) {
+        supervisor.reply_answered(&caller.id);
+    }
+    Ok(())
 }
 
 /// Dialogue latéral entre Agents (D40) : une question ou une information, jamais un
