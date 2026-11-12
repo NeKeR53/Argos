@@ -1027,7 +1027,8 @@ fn issues(dir: &Path, workspace: Option<&Path>) -> Vec<Issue> {
                 } else {
                     workspace.join(&path)
                 };
-                if !target.exists() {
+                // Un chemin de la mémoire elle-même (`notes/x.md`) n'est pas dans le workspace.
+                if !target.exists() && !dir.join(&path).exists() {
                     push(
                         Some(&file),
                         format!("{file} cite `{path}`, introuvable"),
@@ -1056,6 +1057,9 @@ fn cited_paths(text: &str) -> Vec<String> {
         .filter(|token| {
             !token.is_empty()
                 && token.len() < 200
+                // Un chemin abrégé (`.../x.pdf`) ne se vérifie pas.
+                && !token.starts_with("...")
+                && !token.starts_with('…')
                 && !token.contains(char::is_whitespace)
                 && token.contains('/')
                 && !token.contains("://")
@@ -1457,7 +1461,7 @@ mod tests {
             .write(
                 &agent,
                 "notes/fichiers.md",
-                "Liste : `data/ok.json`, `data/perdu.json`, `https://x.fr/a.b`",
+                "Liste : `data/ok.json`, `data/perdu.json`, `https://x.fr/a.b`, `.../loin.pdf`, `notes/fichiers.md`",
                 false,
                 Some("où sont les données"),
             )
@@ -1481,9 +1485,10 @@ mod tests {
             "{texts:?}"
         );
         assert!(
-            !texts
-                .iter()
-                .any(|t| t.contains("ok.json") || t.contains("x.fr")),
+            !texts.iter().any(|t| t.contains("ok.json")
+                || t.contains("x.fr")
+                || t.contains("loin.pdf")
+                || t.contains("`notes/")),
             "{texts:?}"
         );
         assert!(overview.last_agent_write.is_some());
