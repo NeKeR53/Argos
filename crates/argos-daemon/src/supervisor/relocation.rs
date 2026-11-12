@@ -269,7 +269,7 @@ impl Supervisor {
 
     /// Le dossier dédié de l'agent, relatif aux données du nœud, si son workspace en est
     /// un : `agents/<nom>` pour un Agent, `assistant` pour l'Assistant.
-    fn dedicated_dir(&self, record: &AgentRecord) -> Option<PathBuf> {
+    pub(super) fn dedicated_dir(&self, record: &AgentRecord) -> Option<PathBuf> {
         let name = record.workdir.file_name()?.to_str()?;
         let parent = record.workdir.parent()?;
         if parent == self.agents_dir() || parent == Path::new("agents") {

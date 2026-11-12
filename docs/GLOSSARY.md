@@ -36,8 +36,13 @@ Vocabulaire canonique du projet. Le code, les docs et les prompts des agents uti
 
 ## Mémoire
 
-- **Mémoire** — dossier Markdown persistant d'un Assistant ou d'un Agent : index, journal, notes de domaine, registre des enfants.
-- **Digest** — résumé compact de la mémoire chargé au démarrage d'une session.
+- **Mémoire** — dossier Markdown persistant d'un Assistant ou d'un Agent : about, index, notes, journal, état structuré.
+- **About** — `about.md`, la présentation courte que l'agent tient de lui-même : qui il est, comment il s'organise, ce qui est en cours.
+- **Index** — `index.md`, une ligne par note (lien et description), reconstruit par le daemon à partir des en-têtes des notes.
+- **Note** — un fichier de `notes/` consacré à un seul sujet, avec un en-tête qui le décrit.
+- **Digest** — ce que la session charge au démarrage : about, index, état structuré et fin du journal.
+- **Inbox** — `inbox.md`, les faits « à retenir » déposés par Argos (fin de mission) en attente d'être rangés dans une note.
+- **Consolidation** — le rangement, par l'agent, des faits de son inbox dans ses notes.
 - **Miroir** — copie en consultation seule de toutes les mémoires, synchronisée sur le Mac et ouvrable dans Obsidian.
 
 ## Surfaces

@@ -239,16 +239,20 @@ fn memory_tools() -> Vec<Tool> {
     vec![
         tool(
             "memory_read",
-            "Lit un fichier de ta mémoire (index.md, journal.md, state.md, notes/<nom>.md). Sans argument, liste les fichiers.",
+            "Lit un fichier de ta mémoire : about.md, index.md, inbox.md, state.md, journal.md (le mois en cours), journal/AAAA-MM.md, notes/<nom>.md. Sans argument, liste les fichiers.",
             &[("file", "Le fichier à lire.")],
             &[],
         ),
         tool(
             "memory_write",
-            "Écrit dans ta mémoire : index.md (l'essentiel, court), journal.md (ce qui s'est passé), notes/<nom>.md (le détail). Chaque écriture est historisée.",
+            "Écrit dans ta mémoire : about.md (qui tu es, comment tu t'organises, ce qui est en cours ; court), notes/<nom>.md (un sujet par note, avec sa description : Argos en tire index.md), inbox.md (faits à ranger ; vide-le une fois rangés), journal.md (ajout seulement). Chaque écriture est historisée.",
             &[
-                ("file", "index.md, journal.md ou notes/<nom>.md."),
+                ("file", "about.md, notes/<nom>.md, inbox.md ou journal.md."),
                 ("content", "Le contenu."),
+                (
+                    "description",
+                    "Pour une note : une ligne qui dit ce qu'elle contient et quand l'ouvrir. Obligatoire à la création, conservée sinon.",
+                ),
                 (
                     "mode",
                     "Remplacer le fichier ou ajouter à la fin. Par défaut : remplacer.",
@@ -576,11 +580,19 @@ fn level_tools(level: Level) -> Vec<Tool> {
             ),
             tool(
                 "report_to_assistant",
-                "Rends compte à l'Assistant : très court, l'essentiel et ce qui demande une décision. Avec « mission » et « outcome: done », la mission est close.",
+                "Rends compte à l'Assistant : très court, l'essentiel et ce qui demande une décision. Avec « mission » et « outcome: done », la mission est close ; donne alors « learned ».",
                 &[
                     ("summary", "Le compte rendu."),
                     ("mission", "Identifiant de la mission (m-…) concernée."),
                     ("outcome", "Où en est la mission."),
+                    (
+                        "learned",
+                        "Obligatoire avec outcome done : ce qu'il faut retenir pour la suite (préférence, fait, règle, piège), ou « rien ». Argos le dépose dans ton inbox.md.",
+                    ),
+                    (
+                        "files",
+                        "Fichiers durables créés ou modifiés pendant la mission, chemins relatifs à ton workspace, séparés par des virgules.",
+                    ),
                 ],
                 &["summary"],
             ),
@@ -1076,7 +1088,16 @@ pub async fn call_here(
         }
         (Level::Assistant, "park_agent") | (Level::Agent, "park_worker") => {
             let target = child(supervisor, caller, text(args, target_key)?)?;
-            supervisor.park(&target.id).await.map_err(said)?;
+            if supervisor
+                .park_with_memory(&target.id)
+                .await
+                .map_err(said)?
+            {
+                return Ok(format!(
+                    "{} met d'abord sa mémoire à jour, puis se mettra au repos.",
+                    label(&target)
+                ));
+            }
             Ok(format!("{} au repos.", label(&target)))
         }
         (Level::Assistant, "stop_agent") | (Level::Agent, "stop_worker") => {
@@ -1104,10 +1125,21 @@ pub async fn call_here(
             if let Some(mission) = mission
                 && optional(args, "outcome") == Some("done")
             {
+                let learned = optional(args, "learned").map(str::trim).filter(|l| !l.is_empty()).ok_or(
+                    "avec outcome done, donne learned : ce qu'il faut retenir pour la suite, ou « rien »",
+                )?;
                 let mission = supervisor.registry().mission(mission).map_err(said)?;
                 if mission.agent != caller.id {
                     return Err(format!("la mission {} n'est pas la tienne", mission.id));
                 }
+                retain(
+                    supervisor,
+                    caller,
+                    &mission.id,
+                    learned,
+                    optional(args, "files"),
+                )
+                .await?;
                 supervisor
                     .registry()
                     .set_mission_state(&mission.id, MissionState::Done)
@@ -1230,8 +1262,10 @@ pub async fn call_here(
                 file: file.into(),
                 content: text(args, "content")?.into(),
                 append: optional(args, "mode") == Some("append"),
+                description: optional(args, "description").map(String::from),
             };
             supervisor.memory_op(caller, op).await?;
+            supervisor.memory_written(&caller.id);
             Ok(format!("{file} mis à jour."))
         }
         (Level::Assistant | Level::Agent, "trigger_create") => {
@@ -1396,6 +1430,49 @@ pub async fn call_here(
         }
         _ => Err(format!("outil inconnu pour un {} : {name}", caller.level)),
     }
+}
+
+/// Dépose ce qu'un Agent retient d'une mission dans son inbox.md (D24) : ce qu'il a
+/// appris et les fichiers durables qu'il a laissés. « rien » sans fichier : rien à déposer.
+async fn retain(
+    supervisor: &Supervisor,
+    caller: &AgentRecord,
+    mission: &str,
+    learned: &str,
+    files: Option<&str>,
+) -> Result<(), String> {
+    let nothing = matches!(
+        learned.to_lowercase().trim_end_matches('.'),
+        "rien" | "« rien »" | "nothing" | "none"
+    );
+    let files: Vec<&str> = files
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|file| !file.is_empty())
+        .collect();
+    let mut fact = format!("mission {mission}");
+    if !nothing {
+        fact.push_str(&format!(" : {learned}"));
+    }
+    if !files.is_empty() {
+        fact.push_str(&format!(
+            " (fichiers : {})",
+            files
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if nothing && files.is_empty() {
+        return Ok(());
+    }
+    supervisor
+        .memory_op(caller, MemoryOp::Retain { fact })
+        .await?;
+    supervisor.memory_written(&caller.id);
+    Ok(())
 }
 
 /// Ajoute un fait au journal d'un agent, au nom du daemon (D23). Appelé seulement pour

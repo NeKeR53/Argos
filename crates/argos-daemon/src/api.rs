@@ -2,11 +2,12 @@
 //! protégée par un jeton : elle pilote des agents qui exécutent des commandes.
 
 use crate::events;
+use crate::memory::{MemoryOp, MemoryOutput};
 use crate::node::token_in;
 use crate::registry::Position;
 use crate::supervisor::Supervisor;
 use crate::surface_web;
-use argos_core::protocol::{Command, Reply, Request, ServerMessage};
+use argos_core::protocol::{Command, MemoryView, Reply, Request, ServerMessage};
 use argos_core::{AgentId, Level, PROTOCOL_VERSION};
 use futures_util::{SinkExt, StreamExt};
 use std::fmt::Display;
@@ -187,9 +188,10 @@ async fn run(supervisor: &Supervisor, command: Command) -> Result<Reply, String>
         }
         Command::Park { agent } => {
             addressable(supervisor, &agent)?;
-            supervisor.park(&agent).await.map_err(said)?;
+            supervisor.park_with_memory(&agent).await.map_err(said)?;
             done(vec![agent])
         }
+        Command::Memory { agent, view } => memory_view(supervisor, &agent, view).await?,
         Command::Stop { agent } => {
             addressable(supervisor, &agent)?;
             done(supervisor.stop(&agent).await.map_err(said)?)
@@ -332,6 +334,36 @@ async fn run(supervisor: &Supervisor, command: Command) -> Result<Reply, String>
 }
 
 /// L'utilisateur s'adresse à l'Assistant et aux Agents, jamais à un Worker (D2).
+/// Lecture de la mémoire d'un agent pour la console (D25) : jamais d'écriture, sinon
+/// la mise en forme de la mémoire d'avant l'index au passage (`Ensure`).
+async fn memory_view(
+    supervisor: &Supervisor,
+    agent: &AgentId,
+    view: MemoryView,
+) -> Result<Reply, String> {
+    let record = supervisor.record(agent).map_err(said)?;
+    if !record.level.has_memory() {
+        return Err(format!("{agent} n'a pas de mémoire (Worker)"));
+    }
+    let op = match view {
+        MemoryView::Overview => {
+            let _ = supervisor.memory_op(&record, MemoryOp::Ensure).await;
+            MemoryOp::Overview {
+                workspace: Some(record.workdir.display().to_string()),
+            }
+        }
+        MemoryView::Read { file } => MemoryOp::Read { file },
+        MemoryView::History { file } => MemoryOp::History { file },
+        MemoryView::Diff { commit } => MemoryOp::Diff { commit },
+    };
+    Ok(match supervisor.memory_op(&record, op).await? {
+        MemoryOutput::Overview(overview) => Reply::MemoryOverview { overview },
+        MemoryOutput::Text(text) => Reply::MemoryText { text },
+        MemoryOutput::History(changes) => Reply::MemoryHistory { changes },
+        other => return Err(format!("réponse inattendue de la mémoire : {other:?}")),
+    })
+}
+
 fn addressable(supervisor: &Supervisor, agent: &AgentId) -> Result<(), String> {
     if supervisor.record(agent).map_err(said)?.level == Level::Worker {
         return Err(format!(

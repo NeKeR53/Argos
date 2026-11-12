@@ -171,6 +171,76 @@ pub enum Command {
     /// Installe la dernière version : app, daemon, configuration, puis relance du daemon.
     /// Répond tout de suite ; l'avancement se lit avec `check_update`.
     ApplyUpdate,
+    /// Consulte la mémoire de l'Assistant ou d'un Agent, en lecture seule (D25).
+    Memory {
+        agent: AgentId,
+        view: MemoryView,
+    },
+}
+
+/// Ce que la console lit d'une mémoire (D25). Jamais d'écriture : une correction passe
+/// par un message à l'agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "view", rename_all = "snake_case")]
+pub enum MemoryView {
+    /// Notes, digest du dernier réveil, faits à ranger, écarts.
+    Overview,
+    /// Un fichier de la mémoire.
+    Read { file: String },
+    /// Les écritures, des plus récentes aux plus anciennes ; `file` les restreint.
+    History {
+        #[serde(default)]
+        file: Option<String>,
+    },
+    /// Le détail d'une écriture.
+    Diff { commit: String },
+}
+
+/// Vue d'ensemble d'une mémoire.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MemoryOverview {
+    /// Dossier de la mémoire sur le nœud de l'agent.
+    pub dir: String,
+    pub files: Vec<String>,
+    pub notes: Vec<MemoryNote>,
+    /// Le digest tel que la dernière session l'a reçu ; absent avant le premier réveil.
+    pub digest: Option<String>,
+    pub digest_truncated: bool,
+    /// Faits « à retenir » pas encore rangés dans une note.
+    pub inbox: Vec<String>,
+    pub issues: Vec<MemoryIssue>,
+    /// Date de la dernière écriture de l'agent lui-même.
+    pub last_agent_write: Option<String>,
+    pub about_chars: usize,
+    pub index_chars: usize,
+}
+
+/// Une note, telle que l'index la présente.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryNote {
+    pub file: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub updated: Option<String>,
+    pub chars: usize,
+}
+
+/// Un écart relevé mécaniquement dans une mémoire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryIssue {
+    pub file: Option<String>,
+    pub text: String,
+}
+
+/// Une écriture de l'historique git d'une mémoire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryChange {
+    pub commit: String,
+    pub date: String,
+    /// Écrite par l'agent ; sinon par Argos.
+    pub by_agent: bool,
+    pub message: String,
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -241,6 +311,16 @@ pub enum Reply {
     },
     Update {
         update: UpdateStatus,
+    },
+    MemoryOverview {
+        overview: MemoryOverview,
+    },
+    /// Un fichier de mémoire, ou le détail d'une écriture.
+    MemoryText {
+        text: String,
+    },
+    MemoryHistory {
+        changes: Vec<MemoryChange>,
     },
     /// Commande exécutée ; `affected` liste les agents touchés (stop, retrait…).
     Done {

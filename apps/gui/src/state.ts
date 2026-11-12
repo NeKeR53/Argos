@@ -357,6 +357,9 @@ function onReply(state: AppState, id: number, reply: Reply): AppState {
       return { ...next, profiles: [{ name: "harnais", description: "", models: reply.models }] };
     case "capabilities":
     case "update":
+    case "memory_overview":
+    case "memory_text":
+    case "memory_history":
       return next;
     case "function_result":
       // Le résultat revient à la surface appelante, sans alimenter le chat de l'agent.
@@ -882,6 +885,8 @@ export function describeCommand(command: Command, agents: Record<AgentId, AgentS
       return "Recherche de mise à jour";
     case "apply_update":
       return "Mise à jour d'Argos";
+    case "memory":
+      return `Lecture de la mémoire de ${target(command.agent)}`;
   }
 }
 

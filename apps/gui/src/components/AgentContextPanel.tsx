@@ -13,6 +13,7 @@ import { TriggerPanel } from "./TriggerPanel";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { SyncSection, syncSummary } from "./SyncSection";
 import { Avatar } from "./Avatar";
+import { MemorySection } from "./MemorySection";
 
 interface Props {
   agent: AgentStatus;
@@ -187,6 +188,7 @@ export function AgentContextPanel(props: Props) {
             nameOf={props.nameOf}
           />
         )}
+        {agent.level !== "worker" && <MemorySection agent={agent} connected={connected} request={request} send={send} />}
         <Section
           title="Skills"
           summary={capabilities ? `${capabilities.config.skills.length}` : error ? "indisponible" : connected ? "…" : "hors connexion"}

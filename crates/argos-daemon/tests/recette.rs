@@ -253,9 +253,10 @@ async fn agents_ask_each_other_what_belongs_to_their_domain() {
     memory
         .write(
             &mail.id,
-            "index.md",
+            "about.md",
             "Je gère la boîte mail. Code du portail reçu par mail le 20 octobre : 4271.",
             false,
+            None,
         )
         .unwrap();
 

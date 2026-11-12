@@ -19,7 +19,7 @@ use argos_core::protocol::{AgentStatus, DaemonEvent, Origin};
 use argos_core::{AgentId, AgentRecord, AgentState, EngineKind, Level, Usage};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -35,6 +35,45 @@ pub use relocation::Moved;
 
 /// Délai laissé à un process pour sortir après un parking ou un kill.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Plan du dossier dédié d'un Agent (D42), posé une seule fois : tant que son
+/// `AGENTS.md` existe, rien n'y est touché. L'Agent le complète ensuite.
+fn scaffold_workspace(dir: &Path, record: &AgentRecord) -> std::io::Result<()> {
+    let guide = dir.join("AGENTS.md");
+    if guide.exists() {
+        return Ok(());
+    }
+    for sub in ["data", "documents", "scripts", "tmp"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    let name = record
+        .charter
+        .as_ref()
+        .map_or("sans nom", |charter| charter.name.as_str());
+    std::fs::write(
+        guide,
+        format!(
+            "# Workspace de l'Agent « {name} »\n\n\
+Dossier dédié, créé par Argos. L'Agent et ses Workers y travaillent ; ce plan vaut pour tous.\n\n\
+- `data/` — données tenues dans la durée (json, csv, sqlite).\n\
+- `documents/` — fichiers reçus ou livrés (pdf, images, html).\n\
+- `scripts/` — outils réutilisables.\n\
+- `tmp/` — jetable : rien d'important, peut être vidé.\n\n\
+Un fichier durable se range dans l'un de ces dossiers, jamais à la racine. La mémoire de \
+l'Agent garde son chemin dans la note qui en parle, et son rapport de fin de mission le \
+liste (`files`). Un sous-dossier ajouté se décrit ici.\n"
+        ),
+    )
+}
+
+/// Ce qui suit le tour où l'agent met sa mémoire à jour (D24).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AfterFlush {
+    /// Compaction : la session repart à neuf.
+    Renew,
+    /// Mise au repos demandée.
+    Park,
+}
+
 /// Remplissage du contexte qui déclenche la compaction contrôlée (D24).
 const COMPACT_AT: f64 = 0.7;
 /// Garde-fou du dialogue latéral (D40) : messages au plus par paire d'Agents, par fenêtre.
@@ -106,8 +145,10 @@ struct Inner {
     halted: Mutex<HashSet<AgentId>>,
     /// Jetons MCP des sessions en cours → agent appelant.
     tokens: Mutex<HashMap<String, AgentId>>,
-    /// Agents à qui l'on a demandé de vider leur contexte dans leur mémoire.
-    compacting: Mutex<HashSet<AgentId>>,
+    /// Agents à qui l'on a demandé de mettre leur mémoire à jour, et ce qui suit ce tour.
+    compacting: Mutex<HashMap<AgentId, AfterFlush>>,
+    /// Agents qui ont écrit dans leur mémoire depuis le réveil de leur session (D24).
+    wrote_memory: Mutex<HashSet<AgentId>>,
     /// Dernier message remis à chaque agent, à relancer après un repli de modèle.
     last_input: Mutex<HashMap<AgentId, String>>,
     /// Instants des derniers messages latéraux, par paire d'Agents (D40).
@@ -151,6 +192,7 @@ impl Supervisor {
                 halted: Mutex::default(),
                 tokens: Mutex::default(),
                 compacting: Mutex::default(),
+                wrote_memory: Mutex::default(),
                 last_input: Mutex::default(),
                 lateral: Mutex::default(),
                 function_calls: Mutex::default(),
@@ -515,6 +557,7 @@ impl Supervisor {
         if let Some(owner) = &record.node {
             return Err(SupervisorError::Elsewhere(id.clone(), owner.clone()));
         }
+        locked(&self.inner.wrote_memory).remove(id);
         let spawned = match self.spec_for(&record).await {
             Ok(spec) => Session::spawn(spec).await.map_err(SupervisorError::from),
             Err(error) => Err(error),
@@ -715,6 +758,9 @@ impl Supervisor {
     async fn spec_for(&self, record: &AgentRecord) -> Result<SessionSpec> {
         let settings = &self.inner.settings;
         std::fs::create_dir_all(&record.workdir)?;
+        if record.level == Level::Agent && self.dedicated_dir(record).is_some() {
+            scaffold_workspace(&record.workdir, record)?;
+        }
         let mut spec = SessionSpec::new(record.engine, &record.workdir);
         spec.capabilities = self.capabilities_for(record)?;
         spec.model = record.model.clone();
@@ -887,9 +933,22 @@ impl Supervisor {
     /// mémoire ce qui doit survivre ; le tour suivant fini, sa session repart à neuf.
     fn watch_context(&self, id: &AgentId, usage: Option<Usage>) {
         let flushing = locked(&self.inner.compacting).remove(id);
-        if flushing {
-            tokio::spawn(self.clone().renew_session(id.clone()));
-            return;
+        match flushing {
+            Some(AfterFlush::Renew) => {
+                tokio::spawn(self.clone().renew_session(id.clone()));
+                return;
+            }
+            Some(AfterFlush::Park) => {
+                let supervisor = self.clone();
+                let id = id.clone();
+                tokio::spawn(async move {
+                    if supervisor.park(&id).await.is_ok() {
+                        supervisor.publish_status(&id);
+                    }
+                });
+                return;
+            }
+            None => {}
         }
         let Some(fill) = usage.and_then(|usage| usage.context_fill()) else {
             return;
@@ -900,11 +959,16 @@ impl Supervisor {
         if fill < COMPACT_AT || !has_memory {
             return;
         }
-        locked(&self.inner.compacting).insert(id.clone());
         let prompt = format!(
-            "[Argos] Ton contexte est rempli à {:.0} %. Avant qu'il soit vidé, mets ta mémoire à jour avec memory_write : index.md (l'essentiel), journal.md (ce qui s'est passé), notes/ (le détail utile). Réponds ensuite seulement « prêt » : ta prochaine session repartira de ta mémoire.",
+            "[Argos] Ton contexte est rempli à {:.0} %. Avant qu'il soit vidé, mets ta mémoire à jour avec memory_write : about.md (ce qui est en cours), tes notes (le détail utile, chacune avec sa description), inbox.md une fois ses faits rangés. Réponds ensuite seulement « prêt » : ta prochaine session repartira de ta mémoire.",
             fill * 100.0
         );
+        self.flush_then(id, AfterFlush::Renew, prompt);
+    }
+
+    /// Demande à l'agent de mettre sa mémoire à jour ; `then` suit la fin de ce tour.
+    fn flush_then(&self, id: &AgentId, then: AfterFlush, prompt: String) {
+        locked(&self.inner.compacting).insert(id.clone(), then);
         let supervisor = self.clone();
         let id = id.clone();
         tokio::spawn(async move {
@@ -916,6 +980,37 @@ impl Supervisor {
                 locked(&supervisor.inner.compacting).remove(&id);
             }
         });
+    }
+
+    /// L'agent a écrit dans sa mémoire pendant cette session.
+    pub fn memory_written(&self, id: &AgentId) {
+        locked(&self.inner.wrote_memory).insert(id.clone());
+    }
+
+    /// Mise au repos demandée (console, Assistant) : un agent à mémoire qui n'y a rien
+    /// écrit depuis son réveil est d'abord prié de le faire ; il se met au repos à la
+    /// fin de ce tour (D24). Rend vrai dans ce cas, faux s'il est parké tout de suite.
+    pub async fn park_with_memory(&self, id: &AgentId) -> Result<bool> {
+        let record = self.record(id)?;
+        let running = locked(&self.inner.running).contains_key(id);
+        let wrote = locked(&self.inner.wrote_memory).contains(id);
+        let flushing = locked(&self.inner.compacting).contains_key(id);
+        if record.level.has_memory()
+            && record.node.is_none()
+            && running
+            && !wrote
+            && !flushing
+            && !self.inspect(id)?.busy
+        {
+            self.flush_then(
+                id,
+                AfterFlush::Park,
+                "[Argos] Tu vas être mis au repos et tu n'as rien écrit dans ta mémoire depuis ton réveil. Qu'as-tu appris qui servira au prochain réveil ? Écris-le avec memory_write (about.md, une note avec sa description), ou réponds seulement « rien ».".into(),
+            );
+            return Ok(true);
+        }
+        self.park(id).await?;
+        Ok(false)
     }
 
     /// Parke l'agent et oublie sa session : le prochain réveil repart de sa mémoire.

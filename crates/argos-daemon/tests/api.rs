@@ -2,7 +2,7 @@
 
 mod common;
 
-use argos_core::protocol::{Command, DaemonEvent, Reply, Request, ServerMessage};
+use argos_core::protocol::{Command, DaemonEvent, MemoryView, Reply, Request, ServerMessage};
 use argos_core::{AgentId, EngineKind, PROTOCOL_VERSION};
 use argos_daemon::api;
 use common::world::{World, turn_completed, until, world};
@@ -105,7 +105,7 @@ async fn workspace_binding_resets_the_session_and_keeps_memory() {
         .unwrap()
         .session_id
         .unwrap();
-    let memory = w.supervisor.memory().dir(&w.agent.id).join("index.md");
+    let memory = w.supervisor.memory().dir(&w.agent.id).join("about.md");
     std::fs::write(&memory, "Mémoire conservée du projet.").unwrap();
     match ask(&mut client, 3, bind(project.to_string_lossy().into())).await {
         Reply::Agent { agent } => {
@@ -629,4 +629,81 @@ async fn an_attached_image_reaches_the_engine() {
     )
     .await;
     assert!(matches!(reply, Reply::Error { .. }));
+}
+
+#[tokio::test]
+async fn the_console_reads_a_memory_without_writing_it() {
+    let w = world();
+    let address = serve(&w).await;
+    let mut client = connect(&address).await;
+    let memory = w.supervisor.memory();
+    memory.ensure(&w.agent.id).unwrap();
+    memory
+        .write(
+            &w.agent.id,
+            "notes/salon.md",
+            "Pont Hue",
+            false,
+            Some("matériel du salon"),
+        )
+        .unwrap();
+    memory.digest(&w.agent.id).unwrap();
+    let view = |view: MemoryView| Command::Memory {
+        agent: w.agent.id.clone(),
+        view,
+    };
+    let overview = match ask(&mut client, 1, view(MemoryView::Overview)).await {
+        Reply::MemoryOverview { overview } => overview,
+        other => panic!("vue d'ensemble attendue : {other:?}"),
+    };
+    assert_eq!(overview.notes.len(), 1);
+    assert_eq!(
+        overview.notes[0].description.as_deref(),
+        Some("matériel du salon")
+    );
+    assert!(overview.digest.unwrap().contains("[salon](notes/salon.md)"));
+    assert!(
+        overview
+            .issues
+            .iter()
+            .any(|i| i.text.starts_with("about.md est vide"))
+    );
+    match ask(
+        &mut client,
+        2,
+        view(MemoryView::Read {
+            file: "index.md".into(),
+        }),
+    )
+    .await
+    {
+        Reply::MemoryText { text } => assert!(text.contains("matériel du salon")),
+        other => panic!("{other:?}"),
+    }
+    let changes = match ask(&mut client, 3, view(MemoryView::History { file: None })).await {
+        Reply::MemoryHistory { changes } => changes,
+        other => panic!("{other:?}"),
+    };
+    assert!(changes[0].by_agent);
+    match ask(
+        &mut client,
+        4,
+        view(MemoryView::Diff {
+            commit: changes[0].commit.clone(),
+        }),
+    )
+    .await
+    {
+        Reply::MemoryText { text } => assert!(text.contains("+Pont Hue"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    // Un Worker n'a pas de mémoire.
+    let worker = Command::Memory {
+        agent: w.worker.id.clone(),
+        view: MemoryView::Overview,
+    };
+    assert!(matches!(
+        ask(&mut client, 5, worker).await,
+        Reply::Error { .. }
+    ));
 }

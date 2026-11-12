@@ -255,7 +255,57 @@ export type Command =
   /** Cherche une version plus récente d'Argos (D46) ; `refresh` ignore le cache d'une heure. */
   | { command: "check_update"; refresh?: boolean }
   /** Installe la dernière version puis relance le daemon ; l'avancement se lit avec `check_update`. */
-  | { command: "apply_update" };
+  | { command: "apply_update" }
+  /** Lit la mémoire de l'Assistant ou d'un Agent, sans jamais l'écrire (D25). */
+  | { command: "memory"; agent: AgentId; view: MemoryView };
+
+/** Ce que la console lit d'une mémoire (`MemoryView`, tag `view`). */
+export type MemoryView =
+  | { view: "overview" }
+  | { view: "read"; file: string }
+  | { view: "history"; file?: string | null }
+  | { view: "diff"; commit: string };
+
+/** Une note, telle que l'index la présente. */
+export interface MemoryNote {
+  file: string;
+  title: string;
+  description: string | null;
+  updated: string | null;
+  chars: number;
+}
+
+/** Un écart relevé mécaniquement par le daemon. */
+export interface MemoryIssue {
+  file: string | null;
+  text: string;
+}
+
+/** Vue d'ensemble d'une mémoire. */
+export interface MemoryOverview {
+  dir: string;
+  files: string[];
+  notes: MemoryNote[];
+  /** Le digest remis à la dernière session ; absent avant le premier réveil. */
+  digest: string | null;
+  digest_truncated: boolean;
+  /** Faits « à retenir » pas encore rangés dans une note. */
+  inbox: string[];
+  issues: MemoryIssue[];
+  last_agent_write: string | null;
+  about_chars: number;
+  index_chars: number;
+}
+
+/** Une écriture de l'historique git d'une mémoire. */
+export interface MemoryChange {
+  commit: string;
+  date: string;
+  /** Écrite par l'agent ; sinon par Argos. */
+  by_agent: boolean;
+  message: string;
+  files: string[];
+}
 
 export type UpdateStep = "downloading" | "installing" | "restarting" | "done" | "failed";
 const UPDATE_STEPS: UpdateStep[] = ["downloading", "installing", "restarting", "done", "failed"];
@@ -359,6 +409,9 @@ export type Reply =
   | { kind: "sync"; sync: SyncStatus }
   | { kind: "models"; profiles: ProfileInfo[]; models: { engine: EngineKind; model: string }[] }
   | { kind: "update"; update: UpdateStatus }
+  | { kind: "memory_overview"; overview: MemoryOverview }
+  | { kind: "memory_text"; text: string }
+  | { kind: "memory_history"; changes: MemoryChange[] }
   | { kind: "done"; affected: AgentId[] }
   | { kind: "error"; message: string };
 
@@ -562,6 +615,31 @@ function checkReply(reply: Record<string, unknown>) {
       }
       break;
     }
+    case "memory_overview": {
+      const overview = object(reply.overview, "reply.overview");
+      string(overview.dir, "overview.dir");
+      array(overview.files, "overview.files").forEach((file) => string(file, "overview.file"));
+      array(overview.notes, "overview.notes").forEach((value) => {
+        const note = object(value, "note");
+        string(note.file, "note.file");
+        string(note.title, "note.title");
+      });
+      array(overview.inbox, "overview.inbox").forEach((line) => string(line, "overview.inbox"));
+      array(overview.issues, "overview.issues").forEach((value) => string(object(value, "issue").text, "issue.text"));
+      if (overview.digest !== null) string(overview.digest, "overview.digest");
+      break;
+    }
+    case "memory_text":
+      string(reply.text, "reply.text");
+      break;
+    case "memory_history":
+      array(reply.changes, "reply.changes").forEach((value) => {
+        const change = object(value, "change");
+        string(change.commit, "change.commit");
+        string(change.message, "change.message");
+        if (typeof change.by_agent !== "boolean") throw new ProtocolError("change.by_agent : booléen attendu");
+      });
+      break;
     case "done":
       array(reply.affected, "reply.affected");
       break;

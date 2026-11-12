@@ -609,7 +609,7 @@ async fn a_mission_moved_to_the_top_preempts_then_resumes_workers() {
     let (_, error) = agent
         .call(
             "report_to_assistant",
-            json!({"summary": "fuite réparée", "mission": urgent.id, "outcome": "done"}),
+            json!({"summary": "fuite réparée", "mission": urgent.id, "outcome": "done", "learned": "rien"}),
         )
         .await;
     assert!(!error);

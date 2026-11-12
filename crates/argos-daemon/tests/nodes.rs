@@ -405,7 +405,7 @@ async fn an_agent_moves_with_everything_it_owns() {
     mac.tool(
         &maison,
         "memory_write",
-        json!({"file": "index.md", "content": "Je suis Maison : chauffage et plans."}),
+        json!({"file": "about.md", "content": "Je suis Maison : chauffage et plans."}),
     )
     .await
     .unwrap();
@@ -458,7 +458,7 @@ async fn an_agent_moves_with_everything_it_owns() {
     assert_eq!(triggers.len(), 1);
     let memory = pi.home.path().join("memory").join(maison.id.as_str());
     assert_eq!(
-        read(&memory.join("index.md")).as_deref(),
+        read(&memory.join("about.md")).as_deref(),
         Some("Je suis Maison : chauffage et plans.\n")
     );
     let history = Command::new("git")
@@ -468,7 +468,7 @@ async fn an_agent_moves_with_everything_it_owns() {
         .output()
         .unwrap();
     let history = String::from_utf8_lossy(&history.stdout);
-    assert!(history.contains("index.md écrit par l'agent"), "{history}");
+    assert!(history.contains("about.md écrit par l'agent"), "{history}");
 
     // Le Mac n'en garde qu'une copie d'annuaire.
     let on_mac = mac.record("maison");
@@ -663,7 +663,7 @@ async fn the_assistant_moves_with_its_channels() {
     mac.tool(
         &assistant,
         "memory_write",
-        json!({"file": "index.md", "content": "Je suis l'Assistant d'Alexandre."}),
+        json!({"file": "about.md", "content": "Je suis l'Assistant d'Alexandre."}),
     )
     .await
     .unwrap();
@@ -701,7 +701,7 @@ async fn the_assistant_moves_with_its_channels() {
     assert!(!mac.home.path().join("telegram-token").exists());
     let memory = pi.home.path().join("memory").join(assistant.id.as_str());
     assert_eq!(
-        read(&memory.join("index.md")).as_deref(),
+        read(&memory.join("about.md")).as_deref(),
         Some("Je suis l'Assistant d'Alexandre.\n")
     );
 
