@@ -8,6 +8,7 @@ pub mod config;
 pub mod contracts;
 pub mod engine;
 pub mod events;
+pub mod exec;
 pub mod functions;
 pub mod mcp;
 pub mod memory;

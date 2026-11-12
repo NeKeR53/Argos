@@ -8,7 +8,7 @@
 //!   chaque changement ; le pair en garde une copie (`node` = le détenteur) ;
 //! - des **appels** avec réponse ([`PeerCall`]) : un outil qui vise un agent détenu
 //!   ailleurs, un message à lui remettre, une opération sur sa mémoire, l'arbre d'un
-//!   workspace, l'arrivée d'un agent qui change de nœud ;
+//!   workspace, l'arrivée d'un agent qui change de nœud, une commande de l'Assistant ;
 //! - les changements vus par le watcher d'une synchro ouverte par le pair (D44).
 //!
 //! Un message pour un pair injoignable attend dans une file persistante du registre et
@@ -16,6 +16,7 @@
 
 mod calls;
 
+use crate::exec::Exec;
 use crate::memory::{MemoryOp, MemoryOutput, MemoryPackage};
 use crate::node::token_in;
 use crate::node::transport::{self, NodeConfig};
@@ -109,6 +110,11 @@ pub enum PeerCall {
     Escalation {
         id: String,
         answer: Option<String>,
+    },
+    /// Une commande à lancer sur le pair, pour l'Assistant `caller` (D50).
+    Exec {
+        caller: AgentId,
+        request: Exec,
     },
 }
 
@@ -420,6 +426,25 @@ impl Peers {
         };
         match self.call(peer, request, Duration::from_secs(60)).await? {
             PeerOutput::Text(agent) => Ok(AgentId::new(agent)),
+            other => Err(format!("nœud {peer} : réponse inattendue ({other:?})")),
+        }
+    }
+
+    /// Lance une commande sur `peer` pour l'Assistant `caller` ; rend son compte rendu.
+    pub async fn exec(
+        &self,
+        peer: &str,
+        caller: &AgentId,
+        request: Exec,
+    ) -> Result<String, String> {
+        // La commande a son propre délai là-bas : on laisse le temps au compte rendu de revenir.
+        let wait = Duration::from_secs(request.timeout_secs + 20);
+        let request = PeerCall::Exec {
+            caller: caller.clone(),
+            request,
+        };
+        match self.call(peer, request, wait).await? {
+            PeerOutput::Text(report) => Ok(report),
             other => Err(format!("nœud {peer} : réponse inattendue ({other:?})")),
         }
     }

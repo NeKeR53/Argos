@@ -48,10 +48,10 @@ listen = "0.0.0.0:7890"
 # public_url = "http://192.168.1.20:7890"
 
 [workers]
-# Ces droits s’appliquent aussi aux Agents, qui exécutent directement par défaut.
+# Ces droits s’appliquent aussi aux Agents, qui exécutent directement par défaut, et à
+# l'Assistant, qui fait lui-même ce qui est simple (D34).
 # Droits des Workers : "full" (ceux de l'utilisateur : commandes, réseau, installations,
 # sans approbation) ou "workspace" (écrire dans leur répertoire, sans réseau).
-# Seul l'Assistant reste en lecture seule.
 access = "full"
 
 [board]

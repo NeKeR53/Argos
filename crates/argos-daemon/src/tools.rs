@@ -354,6 +354,26 @@ fn level_tools(level: Level) -> Vec<Tool> {
                 &[],
             ),
             tool(
+                "run_on_node",
+                "Lance une commande shell sur un autre nœud et te rend son code de sortie et sa sortie. Pour un geste simple sur une machine où tu ne tournes pas ; ce qui dure revient à un Agent placé dessus. Sur ta propre machine, utilise ton shell.",
+                &[
+                    ("node", "Nœud où lancer la commande (voir list_nodes)."),
+                    (
+                        "command",
+                        "La commande, comme dans un terminal. Elle passe par le shell de connexion de l'utilisateur, sans terminal : rien d'interactif.",
+                    ),
+                    (
+                        "cwd",
+                        "Répertoire de départ, chemin absolu sur ce nœud. Par défaut, le dossier personnel de l'utilisateur.",
+                    ),
+                    (
+                        "timeout",
+                        "Délai en secondes : 60 par défaut, 600 au plus. Passé ce délai, la commande et ce qu'elle a lancé sont tués.",
+                    ),
+                ],
+                &["node", "command"],
+            ),
+            tool(
                 "move_agent",
                 "Déplace l'un de tes Agents vers un autre nœud. Tout le suit : mémoire (avec son historique), board, déclencheurs, fonctions, surfaces, escalades ; son dossier dédié est copié. Le nouveau nœud le détient et le fait tourner même si l'ancien s'éteint. Sa conversation reste sur l'ancienne machine : il repart d'une session neuve avec sa mémoire. Il doit être inactif, sans Worker ni synchro, et les deux machines joignables.",
                 &[
@@ -910,6 +930,30 @@ pub async fn call_here(
                 ));
             }
             Ok(json!(nodes).to_string())
+        }
+        (Level::Assistant, "run_on_node") => {
+            let node = text(args, "node")?;
+            let request = crate::exec::Exec {
+                command: raw(args, "command")?.to_string(),
+                cwd: optional(args, "cwd").map(std::path::PathBuf::from),
+                timeout_secs: timeout_secs(args)?,
+            };
+            // Un Assistant borné sur son nœud ne s'en affranchit pas par un autre (D34).
+            if supervisor.access() != crate::engine::Access::Full {
+                return Err(
+                    "tes droits sont limités à ton répertoire ([workers] access) : pas de commande sur un autre nœud"
+                        .into(),
+                );
+            }
+            if node == supervisor.nodes().name() {
+                return crate::exec::run_for(supervisor, &caller.id, &request).await;
+            }
+            if !supervisor.nodes().is_known(node) {
+                return Err(format!(
+                    "nœud inconnu : {node}. Les nœuds se déclarent par l'utilisateur ; voir list_nodes."
+                ));
+            }
+            supervisor.nodes().exec(node, &caller.id, request).await
         }
         (Level::Assistant, "open_sync") => {
             let target = child(supervisor, caller, text(args, "agent")?)?;
@@ -1525,6 +1569,9 @@ async fn move_agent(
         ));
     }
     report.push_str(" Mémoire déplacée avec son historique ; sa prochaine session repart de là.");
+    if let Some((_, landed)) = moved.landed.split_once(" ; ") {
+        report.push_str(&format!(" Arrivée : {landed}."));
+    }
     journal(supervisor, &caller.id, &report);
     Ok(report)
 }
@@ -2030,6 +2077,21 @@ fn raw<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("argument « {key} » manquant"))
 }
 
+/// Délai d'une commande (`run_on_node`), en secondes : un nombre, ou un texte qui en est un.
+fn timeout_secs(args: &Value) -> Result<u64, String> {
+    use crate::exec::{DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS};
+    let given = match &args["timeout"] {
+        Value::Null => return Ok(DEFAULT_TIMEOUT_SECS),
+        Value::String(text) if text.trim().is_empty() => return Ok(DEFAULT_TIMEOUT_SECS),
+        Value::String(text) => text.trim().parse().ok(),
+        Value::Number(number) => number.as_u64(),
+        _ => None,
+    };
+    given
+        .filter(|secs| (1..=MAX_TIMEOUT_SECS).contains(secs))
+        .ok_or_else(|| format!("timeout : entre 1 et {MAX_TIMEOUT_SECS} secondes"))
+}
+
 fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     optional(args, key).ok_or_else(|| format!("argument « {key} » manquant"))
 }
@@ -2076,6 +2138,8 @@ mod tests {
         assert!(names(Level::Assistant).contains(&"configure_agent"));
         assert!(names(Level::Assistant).contains(&"move_agent"));
         assert!(!names(Level::Agent).contains(&"move_agent"));
+        assert!(names(Level::Assistant).contains(&"run_on_node"));
+        assert!(!names(Level::Agent).contains(&"run_on_node"));
         assert!(!names(Level::Agent).contains(&"configure_agent"));
         assert!(!names(Level::Agent).contains(&"rename_agent"));
         assert!(names(Level::Assistant).contains(&"assign_mission"));
@@ -2113,6 +2177,16 @@ mod tests {
             report.schema["properties"]["outcome"]["enum"],
             json!(["progress", "done", "blocked"])
         );
+    }
+
+    #[test]
+    fn a_command_delay_is_a_bounded_number_of_seconds() {
+        assert_eq!(timeout_secs(&json!({})), Ok(60));
+        assert_eq!(timeout_secs(&json!({"timeout": "120"})), Ok(120));
+        assert_eq!(timeout_secs(&json!({"timeout": 5})), Ok(5));
+        for refused in [json!("0"), json!(601), json!("bientôt"), json!(true)] {
+            assert!(timeout_secs(&json!({"timeout": refused})).is_err());
+        }
     }
 
     #[test]

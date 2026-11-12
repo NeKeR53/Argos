@@ -42,7 +42,8 @@ pub struct SessionSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
-    /// Ni commande ni écriture : réservé à l'Assistant.
+    /// Ni commande ni écriture. Plus donné à aucun niveau d'office : l'Assistant
+    /// exécute aussi (D34, 2026-11-11).
     ReadOnly,
     /// Écritures dans son répertoire ; Codex dans son bac à sable, sans réseau, et
     /// Claude sans commande shell.
@@ -196,7 +197,10 @@ pub struct EventStream {
 impl Session {
     pub async fn spawn(mut spec: SessionSpec) -> Result<Session, EngineError> {
         spec.capabilities.validate().map_err(EngineError::Config)?;
-        let skills = spec.capabilities.skill_instructions()?;
+        let skills = spec
+            .capabilities
+            .skill_instructions()
+            .map_err(EngineError::Config)?;
         spec.instructions.get_or_insert_default().push_str(&skills);
         match spec.engine {
             EngineKind::Claude => claude::spawn(spec).await,

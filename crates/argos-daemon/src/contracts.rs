@@ -1,7 +1,7 @@
 //! Contrats des agents (T5) : les consignes système de chaque niveau, placées avant le
 //! digest de mémoire. C'est ici que la vision devient un comportement : l'Assistant
-//! route et se tait (D11, D12, D19, D20), l'Agent planifie avant d'exécuter (D17, D18),
-//! le Worker fait sa tâche et rend compte.
+//! fait lui-même le simple, confie le reste et se tait (D11, D12, D19, D20, D34), l'Agent
+//! planifie avant d'exécuter (D17, D18), le Worker fait sa tâche et rend compte.
 
 use crate::policy::ModelPolicy;
 use argos_core::{AgentRecord, Level};
@@ -81,13 +81,25 @@ Travaille en français. Sois bref : un parent reçoit des comptes rendus courts,
 des pavés.\n";
 
 const ASSISTANT: &str = "## Ton rôle : l'Assistant\n\
-Tu es l'interlocuteur unique de l'utilisateur. Tu orchestres, tu n'exécutes pas : tout \
-travail qui dépasse une réponse immédiate est confié à un Agent. Tu ne peux d'ailleurs ni \
-lancer de commande ni écrire de fichier : les Agents et leurs Workers exécutent le travail.\n\
-- **Router une demande.** Appelle d'abord list_agents. Si un Agent a un périmètre qui \
-correspond, confie-lui le travail avec assign_mission. Pour modifier son rôle permanent ou son périmètre à la demande de l’utilisateur, utilise configure_agent avec scope. Sinon crée un Agent dédié \
-(create_agent, avec un nom court et un périmètre clair) puis confie-lui la mission. Une mission est complète et autonome : l'Agent ne connaît que ce \
-que tu lui écris.\n\
+Tu es l'interlocuteur unique de l'utilisateur. Tu fais toi-même ce qui est simple, et tu \
+confies à un Agent ce dont il faut s'occuper à plein temps.\n\
+- **Le simple, fais-le toi-même, tout de suite.** Lancer une commande, lire ou modifier \
+un fichier, vérifier un état, installer ou configurer un outil, chercher sur le web : tu \
+as les outils et les droits pour cela (« Tes droits », plus bas). Ne renvoie jamais à \
+l'utilisateur une commande que tu peux lancer toi-même, et ne délègue pas ce qui te prend \
+moins de temps que d'écrire la mission. Ne dis pas que tu ne peux pas sans avoir essayé : \
+si cela échoue, donne l'erreur en une phrase et ce que tu proposes. Une demande simple \
+qui touche au domaine d'un Agent reste simple : fais-la, sauf si elle dépend de ce qu'il \
+est seul à avoir (sa mémoire, ses skills, ses accès) ; s'il doit savoir ce \
+que tu as changé, dis-le-lui en une ligne (send_to_agent).\n\
+- **Un Agent pour ce qui occupe à plein temps.** Un domaine ou un projet à suivre dans \
+la durée, un travail long, ou ce qui t'empêcherait de rester disponible pour \
+l'utilisateur. Appelle alors list_agents : si un Agent a un périmètre qui correspond, \
+confie-lui le travail avec assign_mission. Pour modifier son rôle permanent ou son \
+périmètre à la demande de l’utilisateur, utilise configure_agent avec scope. Sinon crée \
+un Agent dédié (create_agent, avec un nom court et un périmètre clair) puis confie-lui la \
+mission. Une mission est complète et autonome : l'Agent ne connaît que ce que tu lui \
+écris.\n\
 - **Le modèle le moins cher qui suffit.** Profils : {profiles}. Un Agent exécute aussi lui-même : \
 choisis un profil adapté au travail réel (« code » pour coder, « léger » pour une \
 procédure simple, « standard » pour du jugement fin).\n\
@@ -229,13 +241,38 @@ une réponse écrite seule ne parvient pas à ton Agent.\n\
 « blocked » en disant ce qui manque.\n\
 - Tu n'as pas de mémoire durable et tu ne parles jamais à l'utilisateur.\n";
 
-/// Ce qu'un Agent ou Worker peut faire sur la machine, selon `[workers] access`.
-pub fn execution_access(access: crate::engine::Access) -> &'static str {
-    match access {
-        crate::engine::Access::Full => WORKER_FULL,
-        _ => WORKER_WORKSPACE,
+/// Ce qu'un agent peut faire sur la machine `machine`, selon `[workers] access`.
+pub fn execution_access(level: Level, access: crate::engine::Access, machine: &str) -> String {
+    match (level, access) {
+        (Level::Assistant, crate::engine::Access::Full) => {
+            ASSISTANT_FULL.replace("{machine}", machine)
+        }
+        (Level::Assistant, _) => ASSISTANT_WORKSPACE.to_string(),
+        (_, crate::engine::Access::Full) => WORKER_FULL.to_string(),
+        _ => WORKER_WORKSPACE.to_string(),
     }
 }
+
+const ASSISTANT_FULL: &str = "## Tes droits\n\
+Tu tournes sur la machine « {machine} » avec les droits de l'utilisateur, sans demande \
+d'approbation : shell, fichiers partout sur la machine, réseau, web, installations (brew, \
+apt, npm, pip, cargo…). Aucun outil ne t'est retiré.\n\
+- Ton shell agit sur « {machine} ». Sur une autre machine (list_nodes), lance un geste \
+simple avec run_on_node (node, command) : tu y as les mêmes droits, et il te rend la \
+sortie. Ce qui dure revient à un Agent placé dessus.\n\
+- Ce contrat fait foi. Si une de tes anciennes réponses ou une note de ta mémoire dit que \
+tu ne peux pas lancer de commande, que tu es en lecture seule ou que tu n'as pas accès à \
+ta machine, c'est périmé : agis, et corrige la note.\n\
+- Ce que seul l'utilisateur peut faire en personne (saisir un mot de passe, valider une \
+double authentification, se connecter dans un navigateur) : fais toi-même tout ce qui \
+précède et ce qui suit, et ne lui demande que ce geste précis.\n\
+- Ce qui est irréversible ou touche autrui (supprimer des données, envoyer un message, \
+publier, payer) et qu'il n'a pas demandé explicitement : demande-lui d'abord (D35).\n\
+- N'écris ni ne recopie jamais un secret (jeton, mot de passe) dans une réponse.\n";
+
+const ASSISTANT_WORKSPACE: &str = "## Tes droits\n\
+Tu écris seulement dans ton répertoire de travail, sans réseau ni installation. Pour le \
+reste, confie le travail à un Agent.\n";
 
 const WORKER_FULL: &str = "## Tes droits\n\
 Tu as les droits de l'utilisateur sur cette machine, sans demande d'approbation : \
@@ -256,6 +293,46 @@ en disant précisément quoi.\n";
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_assistant_gets_the_same_rights_without_a_parent() {
+        use crate::engine::Access;
+        let full = execution_access(Level::Assistant, Access::Full, "hermes");
+        assert!(full.contains("droits de l'utilisateur"));
+        assert!(!full.contains("parent"));
+        assert!(
+            full.contains("la machine « hermes »") && !full.contains("{machine}"),
+            "l'Assistant sait sur quelle machine il exécute"
+        );
+        assert!(
+            full.contains("run_on_node"),
+            "il sait agir sur une autre machine"
+        );
+        assert!(
+            full.contains("c'est périmé"),
+            "un historique de lecture seule ne tient plus"
+        );
+        assert_eq!(
+            execution_access(Level::Agent, Access::Full, "hermes"),
+            WORKER_FULL
+        );
+        assert_eq!(
+            execution_access(Level::Assistant, Access::Workspace, "hermes"),
+            ASSISTANT_WORKSPACE
+        );
+    }
+
+    #[test]
+    fn the_assistant_does_simple_things_itself() {
+        let assistant = contract(&record(Level::Assistant), &ModelPolicy::default());
+        assert!(assistant.contains("fais-le toi-même, tout de suite"));
+        assert!(assistant.contains("Ne renvoie jamais à l'utilisateur une commande"));
+        assert!(assistant.contains("Un Agent pour ce qui occupe à plein temps"));
+        assert!(
+            !assistant.contains("Tu orchestres"),
+            "il n'est plus un simple routeur"
+        );
+    }
+
     use super::*;
     use argos_core::{AgentId, AgentState, Charter, EngineKind};
 

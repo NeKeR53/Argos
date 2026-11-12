@@ -25,6 +25,8 @@ pub struct Moved {
     pub skipped: Vec<String>,
     /// Ancien workspace, laissé en place.
     pub left: PathBuf,
+    /// Compte rendu du nœud d'arrivée (skills absents, canaux repris…).
+    pub landed: String,
 }
 
 impl Supervisor {
@@ -116,7 +118,7 @@ impl Supervisor {
             memory: Some(package),
             channels: channels.clone(),
         };
-        self.nodes().adopt(target, arrival).await?;
+        let landed = self.nodes().adopt(target, arrival).await?;
 
         // Le nœud d'arrivée le détient : ici, il n'en reste qu'une copie d'annuaire.
         self.registry()
@@ -137,6 +139,7 @@ impl Supervisor {
             copied,
             skipped,
             left: record.workdir,
+            landed,
         })
     }
 
@@ -163,6 +166,14 @@ impl Supervisor {
                 .map_err(|error| format!("mémoire non posée : {error}"))?;
         }
         let mut report = format!("{} détenu par {}", main.id, self.nodes().name());
+        let missing = self.rebase_skills(&main.id, &main.workdir, &arrival.workdir, &workdir);
+        if !missing.is_empty() {
+            report.push_str(&format!(
+                " ; skills absents sur {}, à y installer : {}",
+                self.nodes().name(),
+                missing.join(", ")
+            ));
+        }
         if !arrival.channels.is_empty() {
             match crate::channels::receive(self.home(), &arrival.channels) {
                 Ok(()) => {
@@ -211,6 +222,49 @@ impl Supervisor {
             ));
         }
         Ok(report)
+    }
+
+    /// Recale les chemins de skills d'un agent arrivé : ceux de son ancien workspace, ou
+    /// des données Argos de l'expéditeur quand le workspace était dédié, pointent vers
+    /// leur copie ici. Rend les skills toujours introuvables sur ce nœud.
+    fn rebase_skills(
+        &self,
+        id: &AgentId,
+        old_workdir: &Path,
+        sent: &Path,
+        workdir: &Path,
+    ) -> Vec<String> {
+        let Ok(mut capabilities) = self.registry().capabilities(id) else {
+            return vec![];
+        };
+        let mut prefixes = vec![(old_workdir.to_path_buf(), workdir.to_path_buf())];
+        // Workspace dédié (`agents/x`, `assistant`) : l'ancien dossier de données s'en déduit.
+        if sent.is_relative()
+            && let Some(old_home) = old_workdir.ancestors().nth(sent.components().count())
+        {
+            prefixes.push((old_home.to_path_buf(), self.home().to_path_buf()));
+        }
+        let mut changed = false;
+        let mut missing = vec![];
+        for skill in &mut capabilities.skills {
+            // La copie arrivée avec l'agent prime sur l'ancien chemin.
+            let path = Path::new(skill.as_str());
+            let rebased = prefixes.iter().find_map(|(old, new)| {
+                let candidate = new.join(path.strip_prefix(old).ok()?);
+                (candidate != path && candidate.exists()).then_some(candidate)
+            });
+            if let Some(rebased) = rebased {
+                *skill = rebased.to_string_lossy().into_owned();
+                changed = true;
+            }
+            if !Path::new(skill.as_str()).exists() {
+                missing.push(skill.clone());
+            }
+        }
+        if changed && let Err(error) = self.registry().set_capabilities(id, &capabilities) {
+            eprintln!("skills de {id} non recalés : {error}");
+        }
+        missing
     }
 
     /// Le dossier dédié de l'agent, relatif aux données du nœud, si son workspace en est

@@ -58,7 +58,7 @@ pub struct SupervisorSettings {
     pub policy: ModelPolicy,
     /// Les nœuds pairs (D48) : ce nœud y détient ses agents, les autres les leurs.
     pub peers: Peers,
-    /// Droits des Agents et Workers sur la machine (`[workers] access`).
+    /// Droits de l'Assistant, des Agents et des Workers sur la machine (`[workers] access`).
     pub worker_access: Access,
     /// Préemption (D14) : une mission passée en tête parke les Workers moins prioritaires.
     pub preempt: bool,
@@ -235,6 +235,11 @@ impl Supervisor {
     /// Les nœuds pairs et le nom de celui-ci (D48).
     pub fn nodes(&self) -> &Peers {
         &self.inner.settings.peers
+    }
+
+    /// Droits que ce nœud donne à ses agents (`[workers] access`).
+    pub fn access(&self) -> Access {
+        self.inner.settings.worker_access
     }
 
     /// `$ARGOS_HOME` de ce nœud.
@@ -731,20 +736,20 @@ impl Supervisor {
         Ok(spec)
     }
 
-    /// Un Agent peut exécuter lui-même ; seul l'Assistant reste en lecture seule.
-    fn access_of(&self, record: &AgentRecord) -> Access {
-        match record.level {
-            Level::Agent | Level::Worker => self.inner.settings.worker_access,
-            Level::Assistant => Access::ReadOnly,
-        }
+    /// Tous les niveaux exécutent avec les droits de `[workers] access` (D34 : l'Assistant
+    /// aussi, depuis le 2026-11-11).
+    fn access_of(&self, _record: &AgentRecord) -> Access {
+        self.inner.settings.worker_access
     }
 
     /// Le contrat du niveau d'abord, puis la mémoire pour ceux qui en ont une.
     async fn instructions(&self, record: &AgentRecord) -> Result<String> {
         let mut instructions = contracts::contract(record, self.policy());
-        if record.level != Level::Assistant {
-            instructions.push_str(contracts::execution_access(self.access_of(record)));
-        }
+        instructions.push_str(&contracts::execution_access(
+            record.level,
+            self.access_of(record),
+            &self.machine_name(None),
+        ));
         if record.level.has_memory() {
             let state = self.render_state(record)?;
             let memory = |op| self.memory_op(record, op);

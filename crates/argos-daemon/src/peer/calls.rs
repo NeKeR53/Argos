@@ -52,6 +52,9 @@ pub(super) async fn answer(
                 .map(PeerOutput::Sync)
         }
         PeerCall::Adopt { arrival } => supervisor.adopt(*arrival, peer).await.map(PeerOutput::Text),
+        PeerCall::Exec { caller, request } => crate::exec::run_for(supervisor, &caller, &request)
+            .await
+            .map(PeerOutput::Text),
         PeerCall::Escalation { id, answer } => {
             // Résolue ici sans renvoi, comme un outil.
             let escalation = match answer {

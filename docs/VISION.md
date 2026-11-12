@@ -1,6 +1,6 @@
 # Argos — Vision et décisions
 
-Argos est un assistant IA personnel qui délègue à une hiérarchie d'agents. On parle à un seul Assistant, à la voix ; il orchestre des Agents durables, qui exécutent leurs missions et délèguent au besoin à des Workers éphémères. Chaque agent est une vraie session `claude` (Claude Code) ou `codex`.
+Argos est un assistant IA personnel qui délègue à une hiérarchie d'agents. On parle à un seul Assistant, à la voix ; il fait lui-même ce qui est simple et orchestre des Agents durables, qui exécutent leurs missions et délèguent au besoin à des Workers éphémères. Chaque agent est une vraie session `claude` (Claude Code) ou `codex`.
 
 Ce document fige les décisions issues de la session de cadrage du 2026-10-25. Le vocabulaire est défini dans [GLOSSARY.md](GLOSSARY.md). Toute décision remise en cause doit être modifiée ici, pas contournée dans le code.
 
@@ -47,6 +47,7 @@ Ce document fige les décisions issues de la session de cadrage du 2026-10-25. L
 - **D18 — Un Worker = une tâche**, éphémère, sans mémoire persistante.
 - **D19 — L'Assistant manipule des missions**, pas des tâches ; il lit les boards et peut réinjecter/réprioriser au niveau mission.
 - **D20 — Registre des Agents à base de chartes** (nom, périmètre, ressources possédées). Nouvelle mission : réutiliser l'Agent dont la charte correspond, sinon en créer un. Création autonome + notification, réglable en confirmation obligatoire.
+  - **Ce qui mérite un Agent** (décision de l'utilisateur, 2026-11-12) : ce dont il faut s'occuper à plein temps, c'est-à-dire un domaine ou un projet suivi dans la durée, ou un travail long. Ce qui est simple et rapide (une commande, une vérification, un réglage), l'Assistant le fait lui-même, tout de suite : il ne le délègue pas et ne renvoie pas la commande à l'utilisateur. Une demande simple dans le domaine d'un Agent reste simple, sauf si elle dépend de ce que cet Agent est seul à avoir (mémoire, skills, accès).
 
 ## 7. Modèles
 
@@ -89,7 +90,7 @@ Ce document fige les décisions issues de la session de cadrage du 2026-10-25. L
 ## 12. Sécurité
 
 - **D34 — Garde-fous déterministes** plutôt que validation action par action : répertoire borné, profil de capacités, allow/deny-list de commandes, chemins protégés, politique réseau, plafonds de dépense.
-  - **Droits des Workers** (décision de l'utilisateur, 2026-10-27) : par défaut ils ont **les droits de l'utilisateur**, sans approbation (commandes, réseau, installations, fichiers hors de leur répertoire), sinon ils ne servent à rien. Réglable : `[workers] access = "full" | "workspace"`. Les Agents partagent ces droits pour exécuter directement leurs tâches ; seul l'Assistant reste sans commande ni écriture (décision du 2026-10-28). Les garde-fous restants passent par le contrat : ce qui demande l'utilisateur en personne (connexion à un compte, mot de passe) est escaladé avec la commande à lancer, et l'irréversible hors tâche est demandé d'abord (D35).
+  - **Droits des Workers** (décision de l'utilisateur, 2026-10-27) : par défaut ils ont **les droits de l'utilisateur**, sans approbation (commandes, réseau, installations, fichiers hors de leur répertoire), sinon ils ne servent à rien. Réglable : `[workers] access = "full" | "workspace"`. Les Agents partagent ces droits pour exécuter directement leurs tâches (décision du 2026-10-28), et l'Assistant aussi (décision de l'utilisateur, 2026-11-11) : tous les outils de son moteur, aucun retiré, sur la machine où il tourne. Il s'en sert pour tout ce qui est simple, sans déléguer (D20, précisé le 2026-11-12), y compris sur un autre nœud (D50). Les garde-fous restants passent par le contrat : ce qui demande l'utilisateur en personne (connexion à un compte, mot de passe) est escaladé avec la commande à lancer, et l'irréversible hors tâche est demandé d'abord (D35).
 - **D35 — Les actions irréversibles ou hors scope sont escaladées**, pas exécutées.
 - **D36 — Isolation configurable par nœud** (overridable par agent) : conteneur par défaut sur les serveurs, répertoire borné en local.
 
@@ -166,6 +167,11 @@ Ce document fige les décisions issues de la session de cadrage du 2026-10-25. L
   - **Session** : la conversation du moteur reste sur l'ancienne machine ; comme pour un changement de workspace (D42), le prochain message ouvre une session neuve avec la mémoire Argos.
   - **Refusé** pendant un tour, tant qu'un Worker non retiré ou une synchro de workspace (D44) subsiste, ou si le nœud de départ ou d'arrivée est injoignable. Rien n'est changé dans le registre tant que mémoire et workspace ne sont pas arrivés.
 - **D49 — Filet de sécurité des rapports** (décidé le 2026-11-11). Un tour d'Agent ouvert par un message de l'Assistant (mission, consigne, feu vert), qui se termine sans que l'Agent lui ait rien remis (`report_to_assistant`, escalade), renvoie à l'Assistant la dernière réponse de l'Agent, marquée « sans rapport : Argos te la transmet ». Règle mécanique, sans jugement (D5), sur le modèle du filet des canaux (D45) : en usage réel, des Agents répondaient en texte à une consigne de suivi, et l'Assistant n'en savait rien. Elle vaut quel que soit le nœud de chacun : le nœud de l'Agent suit le tour et remet la réponse comme un rapport (D48). Un tour ouvert par l'utilisateur ou par Argos (déclencheur, compaction) n'est pas renvoyé, ni un tour interrompu ou en échec.
+- **D50 — Commande de l'Assistant sur un autre nœud** (décision de l'utilisateur, 2026-11-12). L'Assistant vit sur un nœud (hermes) mais ce qu'on lui demande touche souvent une autre machine (le Mac). Pour un geste simple, il n'a pas à réveiller un Agent : `run_on_node(node, command, cwd?, timeout?)` lance la commande sur le nœud visé et lui rend le code de sortie et la sortie. Ce qui dure reste l'affaire d'un Agent placé sur ce nœud (D20).
+  - **Le daemon exécute, il ne juge pas la commande** (D5). Elle passe par le shell de connexion de l'utilisateur sur le nœud visé, sans terminal, depuis son dossier personnel ou `cwd`.
+  - **Garde-fous déterministes** (D34) : outil réservé à l'Assistant, vérifié aussi par le nœud qui exécute ; refusé si `[workers] access` n'est pas `full` sur le nœud de l'Assistant ou sur le nœud visé ; délai de 60 s par défaut, 600 s au plus, après quoi la commande et ses enfants sont tués ; sortie tronquée (début et fin gardés) ; les jetons propres au daemon (`CLAUDE_CODE_OAUTH_TOKEN`, `ARGOS_*_TOKEN`) ne sont pas transmis à la commande ; chaque commande laisse une ligne dans le journal du daemon qui l'exécute.
+  - **Nœud éteint** : erreur immédiate, rien n'est mis en file. Une commande ne se rejoue pas plus tard à l'insu de celui qui l'a demandée.
+  - Les garde-fous du contrat restent ceux de D35 : l'irréversible non demandé se demande d'abord.
 
 ## 14. Phases
 

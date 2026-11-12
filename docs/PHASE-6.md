@@ -64,9 +64,20 @@ Chaque tranche se livre seule, testée sur des nœuds simulés (plusieurs daemon
   - `Deliver` : un message pour un agent détenu ailleurs (rapport, escalade, question, dialogue latéral, déclencheur). Pair injoignable : file persistante (`outbox`), vidée dans l'ordre à la reconnexion.
   - `Memory` : opération sur la mémoire d'un agent, chez son détenteur.
   - `Sync` : arbre d'un workspace, pour la copie d'un déplacement et la synchro D44.
+  - `Exec` : une commande de l'Assistant, lancée par le pair sur sa machine (D50, 2026-11-12).
   - `Adopt` : le pair reçoit tout ce que possède un agent qui arrive (fiche, board, déclencheurs, fonctions, surfaces, escalades, capacités, mémoire, canaux pour l'Assistant) et en devient le détenteur.
 - **Passation au premier démarrage** (T5). Les fiches qu'un ancien hub tenait pour des agents placés sur un nœud (colonne `handover`) sont transmises à ce nœud par `Adopt` à la première connexion ; mémoire et workspace y sont déjà.
 - **Application** (T4). Elle lit la liste des nœuds dans `[gui.nodes]`, se connecte à chacun (tunnel SSH ouvert par l'app) et ne prend de chaque nœud que ses propres agents.
+
+## Ajustement du 2026-11-12 — commande sur un autre nœud (D50)
+
+L'Assistant vit sur hermes ; une demande simple qui touche le Mac passait par un Agent placé dessus. Il dispose maintenant de `run_on_node(node, command, cwd?, timeout?)`.
+
+- **Chemin** : l'outil (`tools.rs`) envoie un appel `Exec` au pair (`Peers::exec`) ; le pair le lance (`exec::run_for`) et rend un compte rendu en texte : « Sur mac : code de sortie 0, en 0.3 s. » puis `stdout` et `stderr`. Sur le nœud de l'Assistant lui-même, la commande part sur place.
+- **Exécution** (`src/exec.rs`) : shell de connexion de l'utilisateur (`$SHELL -l -c`, sinon `/bin/zsh` sur macOS et `/bin/sh` ailleurs ; PowerShell sous Windows), entrée fermée, groupe de process dédié. Délai dépassé : tout le groupe est tué. Un process laissé en arrière-plan qui garde la sortie ouverte ne bloque pas le compte rendu (2 s d'attente au plus). 16 Ko gardés par flux, début et fin.
+- **Refus** : appelant qui n'est pas l'Assistant (vérifié par le nœud qui exécute, d'après l'annuaire) ; `[workers] access` autre que `full` d'un côté ou de l'autre ; nœud inconnu ; nœud injoignable (pas de file d'attente) ; délai hors de 1 à 600 s ; `cwd` relatif ou absent.
+- **Tests** : `src/exec.rs` (sortie et code, délai et enfants tués, arrière-plan, troncature) et `tests/nodes.rs` (`the_assistant_runs_a_command_on_another_node`, `a_command_on_a_node_is_refused_when_it_should_be`).
+- **Protocole** : `Exec` est un nouvel appel du protocole v1. Un pair resté sur une version antérieure ne le comprend pas et l'appel expire : les nœuds se mettent à jour ensemble.
 
 ## Questions ouvertes
 

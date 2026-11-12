@@ -73,11 +73,12 @@ impl Capabilities {
     }
 
     /// Lu sur le nœud d'exécution, pour refuser une configuration non disponible.
-    pub fn skill_instructions(&self) -> std::io::Result<String> {
+    pub fn skill_instructions(&self) -> Result<String, String> {
         let mut result = String::new();
         for path in &self.skills {
             // Lire maintenant évite de déclarer disponibles des fichiers absents.
-            let content = std::fs::read_to_string(path)?;
+            let content = std::fs::read_to_string(path)
+                .map_err(|error| format!("skill illisible sur ce nœud : {path} ({error})"))?;
             result.push_str(&format!("\n## Skill disponible : {path}\nLis ce fichier et applique ses instructions lorsque pertinentes. Voici son contenu :\n{content}\n"));
         }
         Ok(result)

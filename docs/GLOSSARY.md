@@ -4,8 +4,8 @@ Vocabulaire canonique du projet. Le code, les docs et les prompts des agents uti
 
 ## Hiérarchie
 
-- **Assistant** — L0, unique. La session avec laquelle l'utilisateur parle à la voix. Vit sur un nœud, et peut changer de nœud (D48). Gère des Agents, jamais des Workers.
-- **Agent** — L1. Agent durable et nommé, dédié à un projet ou un domaine. Possède une charte, un board, une mémoire, des surfaces et des triggers. Exécute ses tâches et délègue à des Workers seulement si cela économise temps et tokens.
+- **Assistant** — L0, unique. La session avec laquelle l'utilisateur parle à la voix. Vit sur un nœud, et peut changer de nœud (D48). Fait lui-même ce qui est simple (une commande, une vérification, un réglage), avec les droits de l'utilisateur sur sa machine ; confie à un Agent ce dont il faut s'occuper à plein temps. Gère des Agents, jamais des Workers.
+- **Agent** — L1. Agent durable et nommé, dédié à un projet ou un domaine dont il s'occupe à plein temps. Possède une charte, un board, une mémoire, des surfaces et des triggers. Exécute ses tâches et délègue à des Workers seulement si cela économise temps et tokens.
 - **Worker** — L2. Exécutant éphémère d'une seule tâche, sans mémoire persistante, sans interaction avec l'utilisateur.
 - **Moteur** — le CLI qui fait tourner un agent : `claude` (Claude Code) ou `codex`.
 

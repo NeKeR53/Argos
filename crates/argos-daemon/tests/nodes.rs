@@ -7,6 +7,8 @@ mod common;
 
 use argos_core::protocol::{DaemonEvent, Origin};
 use argos_core::{AgentRecord, Charter, EngineKind, EscalationState, Level};
+use argos_daemon::engine::Access;
+use argos_daemon::exec::Exec;
 use argos_daemon::node::transport::NodeConfig;
 use argos_daemon::peer::Peers;
 use argos_daemon::policy::ModelPolicy;
@@ -34,6 +36,16 @@ struct Node {
 
 /// Un nœud qui joint lui-même les pairs donnés. `assistant` : il crée l'Assistant.
 async fn node(name: &str, assistant: bool, peers: &[(&str, NodeConfig)]) -> Node {
+    node_with(name, assistant, peers, Access::Full).await
+}
+
+/// Le même, avec les droits que ce nœud donne à ses agents (`[workers] access`).
+async fn node_with(
+    name: &str,
+    assistant: bool,
+    peers: &[(&str, NodeConfig)],
+    access: Access,
+) -> Node {
     let home = tempfile::tempdir().unwrap();
     let registry = Registry::open(&home.path().join("argos.db")).unwrap();
     if assistant {
@@ -61,7 +73,7 @@ async fn node(name: &str, assistant: bool, peers: &[(&str, NodeConfig)]) -> Node
             surfaces: None,
             policy: ModelPolicy::default(),
             peers: mesh.clone(),
-            worker_access: argos_daemon::engine::Access::Full,
+            worker_access: access,
             preempt: false,
         },
     );
@@ -298,6 +310,75 @@ async fn the_assistant_drives_an_agent_elsewhere_and_reports_wait_for_its_return
             .then_some(())
     })
     .await;
+}
+
+/// Un agent déplacé garde ses skills : ceux de son workspace ou des données Argos
+/// suivent leur copie, les autres sont signalés au lieu d'empêcher son démarrage.
+#[tokio::test]
+async fn a_moved_agent_finds_its_skills_on_arrival() {
+    let (mac, pi) = mac_and_pi().await;
+    let assistant = mac.assistant();
+    mac.tool(
+        &assistant,
+        "create_agent",
+        json!({"name": "courrier", "scope": "le courrier"}),
+    )
+    .await
+    .unwrap();
+    let courrier = mac.record("courrier");
+    let own = courrier.workdir.join("skills/tri/SKILL.md");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "Trier le courrier.\n").unwrap();
+    // Skill rangé dans les données Argos, déjà présent sur le Pi mais plus sur le Mac.
+    let shared = std::path::Path::new("agents/commun/skills/gog/SKILL.md");
+    let on_pi_shared = pi.home.path().join(shared);
+    std::fs::create_dir_all(on_pi_shared.parent().unwrap()).unwrap();
+    std::fs::write(&on_pi_shared, "gog.\n").unwrap();
+    let absent = "/argos-nulle-part/ailleurs/SKILL.md".to_string();
+    let capabilities = argos_daemon::capabilities::Capabilities {
+        skills: vec![
+            own.to_string_lossy().into_owned(),
+            mac.home.path().join(shared).to_string_lossy().into_owned(),
+            absent.clone(),
+        ],
+        mcp: vec![],
+    };
+    mac.supervisor
+        .registry()
+        .set_capabilities(&courrier.id, &capabilities)
+        .unwrap();
+    poll(|| (!mac.supervisor.inspect(&courrier.id).ok()?.busy).then_some(())).await;
+
+    let report = mac
+        .tool(
+            &assistant,
+            "move_agent",
+            json!({"agent": "courrier", "node": "pi"}),
+        )
+        .await
+        .unwrap();
+    assert!(report.contains("skills absents sur pi"), "{report}");
+    assert!(report.contains(&absent), "{report}");
+
+    let on_pi = pi.record("courrier");
+    let skills = pi
+        .supervisor
+        .registry()
+        .capabilities(&courrier.id)
+        .unwrap()
+        .skills;
+    assert_eq!(
+        skills,
+        vec![
+            on_pi
+                .workdir
+                .join("skills/tri/SKILL.md")
+                .to_string_lossy()
+                .into_owned(),
+            on_pi_shared.to_string_lossy().into_owned(),
+            absent,
+        ]
+    );
 }
 
 /// D47 + D48 : tout ce que possède un Agent part avec lui, et le nœud d'arrivée le détient.
@@ -954,6 +1035,168 @@ async fn an_agent_reply_without_a_report_still_reaches_the_assistant_on_its_node
     assert!(
         text.starts_with("[Réponse de l'Agent « courrier »"),
         "{text}"
+    );
+}
+
+/// L'Assistant exécute lui-même (D34) : sa session part avec les droits de l'utilisateur,
+/// aucun outil retiré, et son contrat lui dit sur quelle machine il agit.
+#[tokio::test]
+async fn the_assistant_runs_with_the_users_rights_on_its_node() {
+    let mut mac = node("mac", true, &[]).await;
+    let assistant = mac.assistant();
+    mac.supervisor
+        .send(&assistant.id, "lance la commande")
+        .await
+        .unwrap();
+    common::world::turn_completed(&mut mac.events, &assistant.id).await;
+
+    let args = read(&assistant.workdir.join(".fake-args")).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    assert!(
+        lines
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "bypassPermissions"]),
+        "aucune demande d'approbation"
+    );
+    assert!(
+        !lines.contains(&"--disallowedTools"),
+        "aucun outil ne lui est retiré"
+    );
+    assert!(args.contains("Tu tournes sur la machine « mac »"));
+    assert!(args.contains("fais-le toi-même, tout de suite"));
+}
+
+/// D50 : l'Assistant lance lui-même une commande sur un autre nœud, sans Agent.
+#[tokio::test]
+async fn the_assistant_runs_a_command_on_another_node() {
+    let (mac, pi) = mac_and_pi().await;
+    let assistant = mac.assistant();
+    let on_pi = pi.home.path().to_string_lossy().to_string();
+
+    let report = mac
+        .tool(
+            &assistant,
+            "run_on_node",
+            json!({"node": "pi", "command": "touch marque && echo fait", "cwd": on_pi}),
+        )
+        .await
+        .unwrap();
+    assert!(report.starts_with("Sur pi : code de sortie 0"), "{report}");
+    assert!(report.contains("fait"), "{report}");
+    assert!(pi.home.path().join("marque").exists(), "lancée sur le Pi");
+    assert!(!mac.home.path().join("marque").exists(), "pas sur le Mac");
+
+    // Une commande qui échoue se lit dans le compte rendu : ce n'est pas une erreur d'outil.
+    let failed = mac
+        .tool(
+            &assistant,
+            "run_on_node",
+            json!({"node": "pi", "command": "echo raté >&2; exit 4", "cwd": on_pi}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        failed.contains("code de sortie 4") && failed.contains("raté"),
+        "{failed}"
+    );
+
+    // Passé son délai, elle est tuée.
+    let late = mac
+        .tool(
+            &assistant,
+            "run_on_node",
+            json!({"node": "pi", "command": "sleep 30", "cwd": on_pi, "timeout": 1}),
+        )
+        .await
+        .unwrap();
+    assert!(late.contains("délai de 1 s dépassé"), "{late}");
+
+    // Sur son propre nœud, elle part sur place.
+    let on_mac = mac.home.path().to_string_lossy().to_string();
+    let local = mac
+        .tool(
+            &assistant,
+            "run_on_node",
+            json!({"node": "mac", "command": "echo ici", "cwd": on_mac}),
+        )
+        .await
+        .unwrap();
+    assert!(local.starts_with("Sur mac : code de sortie 0"), "{local}");
+}
+
+/// Les garde-fous de D50, tous déterministes.
+#[tokio::test]
+async fn a_command_on_a_node_is_refused_when_it_should_be() {
+    let (mac, pi) = mac_and_pi().await;
+    let assistant = mac.assistant();
+    let on_pi = pi.home.path().to_string_lossy().to_string();
+    let command = |node: &str| json!({"node": node, "command": "touch marque", "cwd": on_pi});
+
+    // Réservé à l'Assistant : un Agent n'a pas l'outil, et un pair ne l'obtient pas en
+    // présentant un Agent comme appelant.
+    let bureau = mac.agent("bureau", &mac.home.path().join("agents/bureau"));
+    poll(|| {
+        pi.supervisor
+            .registry()
+            .agent_named("bureau")
+            .ok()
+            .flatten()
+    })
+    .await;
+    let refused = mac.tool(&bureau, "run_on_node", command("pi")).await;
+    assert!(refused.unwrap_err().contains("outil inconnu"));
+    let request = Exec {
+        command: "touch marque".into(),
+        cwd: Some(pi.home.path().to_path_buf()),
+        timeout_secs: 10,
+    };
+    let forged = mac.supervisor.nodes().exec("pi", &bureau.id, request).await;
+    assert!(forged.unwrap_err().contains("seul l'Assistant"));
+
+    let unknown = mac.tool(&assistant, "run_on_node", command("lune")).await;
+    assert!(unknown.unwrap_err().contains("nœud inconnu"));
+    let mut endless = command("pi");
+    endless["timeout"] = json!(3600);
+    let too_long = mac.tool(&assistant, "run_on_node", endless).await;
+    assert!(too_long.unwrap_err().contains("timeout"));
+
+    // Un nœud qui borne ses agents à leur répertoire ne lance rien pour l'Assistant.
+    let nas = node_with("nas", false, &[("mac", mac.config())], Access::Workspace).await;
+    mac.linked("nas").await;
+    poll(|| nas.supervisor.registry().assistant().ok().flatten()).await;
+    let on_nas = nas.home.path().to_string_lossy().to_string();
+    let bounded = mac
+        .tool(
+            &assistant,
+            "run_on_node",
+            json!({"node": "nas", "command": "touch marque", "cwd": on_nas}),
+        )
+        .await;
+    assert!(bounded.unwrap_err().contains("[workers] access"));
+    assert!(!nas.home.path().join("marque").exists());
+
+    // Nœud éteint : l'erreur le dit, rien n'est mis en file. Le Mac le connaît encore
+    // par l'Agent qu'il détient.
+    pi.agent("maison", &pi.home.path().join("agents/maison"));
+    poll(|| {
+        mac.supervisor
+            .registry()
+            .agent_named("maison")
+            .ok()
+            .flatten()
+    })
+    .await;
+    pi.power_off();
+    eventually("le Pi est vu éteint", || {
+        !mac.supervisor.nodes().is_connected("pi")
+    })
+    .await;
+    let away = mac.tool(&assistant, "run_on_node", command("pi")).await;
+    let away = away.unwrap_err();
+    assert!(away.contains("pi injoignable"), "{away}");
+    assert!(
+        !pi.home.path().join("marque").exists(),
+        "rien n'a été lancé"
     );
 }
 
