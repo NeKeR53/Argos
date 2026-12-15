@@ -655,6 +655,9 @@ fn replace_file(source: &Path, target: &Path, keep_previous: bool) -> io::Result
     let fresh = sibling(target, ".new");
     let previous = sibling(target, ".previous");
     fs::copy(source, &fresh)?;
+    if keep_previous {
+        keep_signature(target, &fresh);
+    }
     if target.exists() {
         let _ = fs::remove_file(&previous);
         fs::rename(target, &previous)?;
@@ -669,6 +672,65 @@ fn replace_file(source: &Path, target: &Path, keep_previous: bool) -> io::Result
         let _ = fs::remove_file(&previous);
     }
     Ok(())
+}
+
+/// Certificat et identifiant d'une signature, d'après `codesign -dvv`. `None` pour une
+/// signature ad hoc, qui n'a pas de certificat.
+fn signature(details: &str) -> Option<(String, String)> {
+    let field = |name: &str| {
+        details
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::to_string)
+    };
+    Some((field("Authority=")?, field("Identifier=")?))
+}
+
+/// Sous macOS, signe `fresh` comme l'était `installed`. Le système rattache les
+/// autorisations (dossiers, micro) à la signature : une release ad hoc posée telle quelle
+/// les ferait toutes redemander. Une release déjà signée garde la sienne. Un échec
+/// n'empêche pas la mise à jour, il se lit dans la sortie.
+fn keep_signature(installed: &Path, fresh: &Path) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let read = |path: &Path| {
+        let output = Command::new("codesign")
+            .arg("-dvv")
+            .arg(path)
+            .output()
+            .ok()?;
+        signature(&String::from_utf8_lossy(&output.stderr))
+    };
+    let Some((authority, identifier)) = read(installed) else {
+        return;
+    };
+    if read(fresh).is_some() {
+        return;
+    }
+    let mut command = Command::new("codesign");
+    command.args(["--force", "--sign", &authority, "--identifier", &identifier]);
+    // L'app a besoin de ses droits (micro) : ils sont repris de celle qu'elle remplace.
+    let entitlements = sibling(fresh, ".entitlements");
+    let rights = Command::new("codesign")
+        .args(["-d", "--entitlements", "-", "--xml"])
+        .arg(installed)
+        .output()
+        .map(|output| output.stdout)
+        .unwrap_or_default();
+    if !rights.is_empty() && fs::write(&entitlements, rights).is_ok() {
+        command
+            .args(["--options", "runtime", "--entitlements"])
+            .arg(&entitlements);
+    }
+    let signed = command.arg(fresh).status();
+    let _ = fs::remove_file(&entitlements);
+    if !signed.is_ok_and(|status| status.success()) {
+        eprintln!(
+            "signature « {authority} » impossible pour {} : macOS redemandera les autorisations",
+            installed.display()
+        );
+    }
 }
 
 fn replace_bundle(source: &Path, target: &Path) -> io::Result<()> {
@@ -690,6 +752,7 @@ fn replace_bundle(source: &Path, target: &Path) -> io::Result<()> {
         .args(["-dr", "com.apple.quarantine"])
         .arg(&fresh)
         .status();
+    keep_signature(target, &fresh);
     let _ = fs::remove_dir_all(&previous);
     if target.exists() {
         fs::rename(target, &previous)?;
@@ -927,6 +990,57 @@ mod tests {
         assert_eq!(declared.app, Some(PathBuf::from("/opt/Argos.AppImage")));
         assert_eq!(declared.service, Service::Systemd);
         assert_eq!(declared.label, "argos-essai");
+    }
+
+    #[test]
+    fn only_a_certificate_makes_a_signature_worth_keeping() {
+        let signed = "Identifier=dev.argos.daemon\nAuthority=Alfred Dev\nAuthority=Racine\n";
+        assert_eq!(
+            signature(signed),
+            Some(("Alfred Dev".into(), "dev.argos.daemon".into()))
+        );
+        assert_eq!(
+            signature("Identifier=argos_daemon-9d6b\nSignature=adhoc\n"),
+            None
+        );
+    }
+
+    /// Signe pour de vrai : `ARGOS_SIGN_IDENTITY` nomme un certificat du Trousseau.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn an_update_keeps_the_installed_signature() {
+        let identity = std::env::var("ARGOS_SIGN_IDENTITY").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (source, target) = (dir.path().join("source"), dir.path().join("argos-daemon"));
+        fs::copy("/bin/echo", &target).unwrap();
+        fs::copy("/bin/cat", &source).unwrap();
+        for (path, sign) in [(&target, identity.as_str()), (&source, "-")] {
+            let status = Command::new("codesign")
+                .args([
+                    "--force",
+                    "--sign",
+                    sign,
+                    "--identifier",
+                    "dev.argos.daemon",
+                ])
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let requirement = |path: &Path| {
+            let output = Command::new("codesign")
+                .args(["-d", "-r-"])
+                .arg(path)
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let before = requirement(&target);
+        replace_file(&source, &target, true).unwrap();
+        assert!(before.contains("certificate"), "{before}");
+        assert_eq!(requirement(&target), before);
     }
 
     #[test]

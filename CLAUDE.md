@@ -29,6 +29,7 @@ ARGOS_HOME=/tmp/argos-essai ARGOS_CLAUDE_BIN=$PWD/crates/argos-daemon/tests/fixt
   ARGOS_CODEX_BIN=$PWD/crates/argos-daemon/tests/fixtures/fake-codex cargo run -p argos-daemon   # daemon sur faux CLI
 cd apps/gui && npm run build      # front seul
 cd apps/gui && npx tauri dev      # lance la GUI
+scripts/macos/installer-local.sh  # installe sur ce Mac (signature stable ; jamais de copie à la main : macOS redemanderait les autorisations)
 ```
 
 ## Conventions
